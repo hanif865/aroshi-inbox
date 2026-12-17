@@ -98,6 +98,21 @@ CREATE TABLE IF NOT EXISTS channel_ai_config (
   system_prompt TEXT DEFAULT '',
   updated_at    TEXT
 );
+
+CREATE TABLE IF NOT EXISTS crm_settings (
+  id            INTEGER PRIMARY KEY CHECK (id = 1),
+  enabled       INTEGER DEFAULT 0,
+  auto_create   INTEGER DEFAULT 1,
+  api_url       TEXT DEFAULT 'https://safecommerce.net/api/inbound/order',
+  store_id      TEXT DEFAULT '',
+  auth_header   TEXT DEFAULT 'Authorization',
+  api_key       TEXT DEFAULT '',
+  product_code  TEXT DEFAULT 'beltv1',
+  product_name  TEXT DEFAULT 'Slimming Belt',
+  unit_price    INTEGER DEFAULT 350,
+  default_source TEXT DEFAULT 'messenger',
+  updated_at    TEXT
+);
 `);
 
 // ---- migrate older (single-page) databases ----
@@ -126,6 +141,15 @@ ensureColumn('leads', 'ad_title', 'TEXT');
 ensureColumn('leads', 'ad_url', 'TEXT');
 ensureColumn('leads', 'ad_photo', 'TEXT');
 ensureColumn('leads', 'ad_source', 'TEXT');
+// CRM / order fields
+ensureColumn('leads', 'qty', 'INTEGER DEFAULT 1');
+ensureColumn('leads', 'unit_price', 'INTEGER');
+ensureColumn('leads', 'size', 'TEXT');
+ensureColumn('leads', 'color', 'TEXT');
+ensureColumn('leads', 'order_id', 'TEXT');
+ensureColumn('leads', 'crm_status', 'TEXT');
+ensureColumn('leads', 'crm_amount', 'INTEGER');
+ensureColumn('leads', 'crm_synced_at', 'TEXT');
 db.exec(`CREATE INDEX IF NOT EXISTS idx_conv_page ON conversations(page_id, last_message_at)`);
 db.exec(`UPDATE conversations SET channel = 'messenger' WHERE channel IS NULL OR channel = ''`);
 db.exec(`UPDATE leads SET channel = 'messenger' WHERE channel IS NULL OR channel = ''`);
@@ -388,7 +412,7 @@ export function getLeadByConversation(convId) {
 }
 
 export function updateLead(id, fields) {
-  const allowed = ['customer_name', 'phone', 'address', 'note', 'status'];
+  const allowed = ['customer_name', 'phone', 'address', 'note', 'status', 'qty', 'unit_price', 'size', 'color'];
   const sets = [];
   const args = [];
   for (const k of allowed) {
@@ -399,6 +423,29 @@ export function updateLead(id, fields) {
   args.push(new Date().toISOString());
   args.push(id);
   db.prepare(`UPDATE leads SET ${sets.join(', ')} WHERE id = ?`).run(...args);
+}
+
+export function getLeadById(id) {
+  return db.prepare(`SELECT * FROM leads WHERE id = ?`).get(Number(id));
+}
+
+// Record the result of a CRM push on the lead (order id / status / amount).
+export function setLeadCrmResult(convId, { order_id, crm_status, crm_amount } = {}) {
+  const now = new Date().toISOString();
+  db.prepare(`
+    UPDATE leads
+    SET order_id      = CASE WHEN ? <> '' THEN ? ELSE order_id END,
+        crm_status    = CASE WHEN ? <> '' THEN ? ELSE crm_status END,
+        crm_amount    = CASE WHEN ? IS NOT NULL THEN ? ELSE crm_amount END,
+        crm_synced_at = ?,
+        updated_at    = ?
+    WHERE conversation_id = ?
+  `).run(
+    String(order_id || ''), String(order_id || ''),
+    String(crm_status || ''), String(crm_status || ''),
+    (crm_amount == null ? null : Number(crm_amount)), (crm_amount == null ? null : Number(crm_amount)),
+    now, now, String(convId || '')
+  );
 }
 
 // ---- pages (managed from the UI) ----
@@ -654,6 +701,72 @@ export function saveChannelAiConfig({ channel_id, enabled, provider, model, syst
       updated_at = excluded.updated_at
   `).run(cid, en, pr, md, sp, now);
   return getChannelAiConfig(cid);
+}
+
+// ---- CRM settings (SafeCommerce order API) ----
+function ensureCrmSettingsRow() {
+  const row = db.prepare(`SELECT * FROM crm_settings WHERE id = 1`).get();
+  if (!row) {
+    const now = new Date().toISOString();
+    db.prepare(`
+      INSERT INTO crm_settings (id, enabled, auto_create, api_url, store_id, auth_header, api_key, product_code, product_name, unit_price, default_source, updated_at)
+      VALUES (1, 0, 1, 'https://safecommerce.net/api/inbound/order', ?, 'Authorization', ?, 'beltv1', 'Slimming Belt', 350, 'messenger', ?)
+    `).run(
+      process.env.SAFECOMMERCE_STORE_ID || '',
+      process.env.SAFECOMMERCE_API_KEY || '',
+      now
+    );
+  }
+}
+ensureCrmSettingsRow();
+
+export function getCrmSettingsRaw() {
+  ensureCrmSettingsRow();
+  return db.prepare(`SELECT * FROM crm_settings WHERE id = 1`).get();
+}
+
+export function getCrmSettingsPublic() {
+  const s = getCrmSettingsRaw();
+  return {
+    enabled: !!s.enabled,
+    auto_create: !!s.auto_create,
+    api_url: s.api_url || '',
+    store_id: s.store_id || '',
+    auth_header: s.auth_header || 'Authorization',
+    has_api_key: !!s.api_key,
+    api_key_hint: maskToken(s.api_key),
+    product_code: s.product_code || 'beltv1',
+    product_name: s.product_name || 'Slimming Belt',
+    unit_price: Number(s.unit_price ?? 350),
+    default_source: s.default_source || 'messenger',
+  };
+}
+
+export function saveCrmSettings(fields = {}) {
+  const cur = getCrmSettingsRaw();
+  const enabled = fields.enabled !== undefined ? (fields.enabled ? 1 : 0) : cur.enabled;
+  const autoCreate = fields.auto_create !== undefined ? (fields.auto_create ? 1 : 0) : cur.auto_create;
+  const apiUrl = fields.api_url !== undefined ? (String(fields.api_url).trim() || cur.api_url) : cur.api_url;
+  const storeId = fields.store_id !== undefined ? String(fields.store_id).trim() : cur.store_id;
+  const authHeader = fields.auth_header !== undefined ? (String(fields.auth_header).trim() || 'Authorization') : cur.auth_header;
+  const apiKey = fields.api_key && String(fields.api_key).trim()
+    ? String(fields.api_key).trim()
+    : (fields.clear_api_key ? '' : cur.api_key);
+  const productCode = fields.product_code !== undefined ? (String(fields.product_code).trim() || 'beltv1') : cur.product_code;
+  const productName = fields.product_name !== undefined ? (String(fields.product_name).trim() || 'Slimming Belt') : cur.product_name;
+  const unitPrice = fields.unit_price !== undefined ? Math.max(0, Number(fields.unit_price) || 0) : cur.unit_price;
+  const defaultSource = fields.default_source !== undefined ? (String(fields.default_source).trim() || 'messenger') : cur.default_source;
+
+  db.prepare(`
+    UPDATE crm_settings
+    SET enabled = ?, auto_create = ?, api_url = ?, store_id = ?, auth_header = ?, api_key = ?,
+        product_code = ?, product_name = ?, unit_price = ?, default_source = ?, updated_at = ?
+    WHERE id = 1
+  `).run(
+    enabled, autoCreate, apiUrl, storeId, authHeader, apiKey,
+    productCode, productName, unitPrice, defaultSource, new Date().toISOString()
+  );
+  return getCrmSettingsPublic();
 }
 
 export default db;

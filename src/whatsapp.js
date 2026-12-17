@@ -27,6 +27,7 @@ import {
 import { extractPhone } from './poller.js';
 import { broadcast } from './events.js';
 import { markHumanReplied, registerAiWaSender, scheduleAiReply } from './ai.js';
+import { maybeAutoSyncLead } from './crm.js';
 
 const DB_PATH = process.env.DB_PATH || './data/inbox.db';
 const DATA_DIR = path.dirname(path.resolve(DB_PATH));
@@ -292,7 +293,7 @@ async function handleIncomingWaMessage(accountId, sock, m, { isLive = true } = {
     });
 
     const detectedPhone = jidPhone || (!fromPage ? extractPhone(text) : null);
-    if (detectedPhone) setLeadPhoneIfEmpty(convId, detectedPhone);
+    if (detectedPhone) { setLeadPhoneIfEmpty(convId, detectedPhone); maybeAutoSyncLead(convId); }
 
     // Capture Click-to-WhatsApp Ad referral info directly from Baileys message contextInfo
     if (!fromPage) {

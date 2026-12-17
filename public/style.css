@@ -1127,6 +1127,9 @@ table.orders .save {
 }
 table.orders .save:hover { background: var(--accent-700); }
 .saved-flash { color: var(--accent-700); font-size: 13px; font-weight: 700; margin-left: 6px; }
+.crm-cell { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; align-items: flex-start; }
+.crm-status { font-size: 12px; font-weight: 700; color: var(--accent-700); }
+.crm-sync { font-size: 12px; padding: 3px 8px; white-space: nowrap; }
 
 /* ===== Channels / Pages Settings Tab ===== */
 .channels-page {

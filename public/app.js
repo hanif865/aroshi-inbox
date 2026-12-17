@@ -683,9 +683,11 @@ function switchTab(tab) {
   $('#tab-orders').classList.toggle('hidden', tab !== 'orders');
   $('#tab-pages').classList.toggle('hidden', tab !== 'pages');
   $('#tab-ai').classList.toggle('hidden', tab !== 'ai');
+  $('#tab-crm').classList.toggle('hidden', tab !== 'crm');
   if (tab === 'orders') loadLeads();
   if (tab === 'pages') { loadWaAccounts(); loadPagesAdmin(); }
   if (tab === 'ai') { loadPages().then(() => loadAiSettings(true)); }
+  if (tab === 'crm') loadCrmSettings();
 }
 
 document.querySelectorAll('.tab').forEach((btn) => {
@@ -846,6 +848,64 @@ $('#aiSettingsForm').addEventListener('submit', async (e) => {
     updateMasterAiPill();
     $('#aiSaveStatus').textContent = '✔ সেভ হয়েছে';
     setTimeout(() => { $('#aiSaveStatus').textContent = ''; }, 2200);
+  } finally { btn.disabled = false; }
+});
+
+// ---------- CRM (SafeCommerce) settings ----------
+async function loadCrmSettings() {
+  try {
+    const res = await api('/api/crm/settings');
+    const s = await res.json();
+    state.crmSettings = s;
+    populateCrmForm();
+  } catch {}
+}
+
+function populateCrmForm() {
+  const s = state.crmSettings;
+  if (!s) return;
+  $('#crm-enabled').checked = !!s.enabled;
+  $('#crm-auto').checked = !!s.auto_create;
+  $('#crm-source').value = s.default_source || 'messenger';
+  $('#crm-api-url').value = s.api_url || '';
+  $('#crm-store-id').value = s.store_id || '';
+  $('#crm-auth-header').value = s.auth_header || 'Authorization';
+  $('#crm-api-key').value = '';
+  $('#crm-api-key').placeholder = s.has_api_key ? 'টোকেন সেভ আছে — বদলাতে নতুন দিন' : 'টোকেন পেস্ট করুন (যেমন: Bearer xxxx)';
+  $('#crm-key-hint').textContent = s.has_api_key ? `(বর্তমান: ${s.api_key_hint})` : '(সেট করা নেই)';
+  $('#crm-product-code').value = s.product_code || 'beltv1';
+  $('#crm-product-name').value = s.product_name || 'Slimming Belt';
+  $('#crm-unit-price').value = String(s.unit_price ?? 350);
+}
+
+$('#crmForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('#crmFormErr').textContent = '';
+  $('#crmSaveStatus').textContent = '';
+  const btn = $('#crm-save');
+  btn.disabled = true;
+  try {
+    const res = await api('/api/crm/settings', {
+      method: 'POST',
+      body: JSON.stringify({
+        enabled: $('#crm-enabled').checked,
+        auto_create: $('#crm-auto').checked,
+        default_source: $('#crm-source').value.trim(),
+        api_url: $('#crm-api-url').value.trim(),
+        store_id: $('#crm-store-id').value.trim(),
+        auth_header: $('#crm-auth-header').value.trim(),
+        api_key: $('#crm-api-key').value.trim(),
+        product_code: $('#crm-product-code').value.trim(),
+        product_name: $('#crm-product-name').value.trim(),
+        unit_price: Number($('#crm-unit-price').value),
+      }),
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) { $('#crmFormErr').textContent = d.error || 'সেভ করা যায়নি'; return; }
+    state.crmSettings = d.settings;
+    populateCrmForm();
+    $('#crmSaveStatus').textContent = '✔ সেভ হয়েছে';
+    setTimeout(() => { $('#crmSaveStatus').textContent = ''; }, 2200);
   } finally { btn.disabled = false; }
 });
 
@@ -2472,6 +2532,36 @@ function leadRow(r) {
     } finally { btn.disabled = false; }
   });
   tdSave.appendChild(btn); tdSave.appendChild(flash);
+
+  // CRM order status + manual push
+  const crmWrap = el('div', 'crm-cell');
+  const crmStatus = el('span', 'crm-status');
+  const renderCrm = () => {
+    crmStatus.textContent = r.order_id ? ('🧾 #' + String(r.order_id).slice(-8)) : '';
+    crmStatus.title = r.order_id ? ('CRM অর্ডার: ' + r.order_id + (r.crm_amount ? ' • ' + r.crm_amount + '৳' : '')) : '';
+  };
+  renderCrm();
+  const crmBtn = el('button', 'ghost crm-sync', r.order_id ? '↻ CRM সিংক' : '🧾 CRM-এ পাঠাও');
+  crmBtn.addEventListener('click', async () => {
+    crmBtn.disabled = true;
+    const old = crmBtn.textContent;
+    crmBtn.textContent = '⏳…';
+    try {
+      const res = await api('/api/leads/' + r.id + '/sync', { method: 'POST', body: JSON.stringify({}) });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) { flash.textContent = ''; crmBtn.textContent = old; alert(d.error || 'CRM-এ পাঠানো যায়নি'); return; }
+      r.order_id = d.orderId || r.order_id;
+      if (d.amount != null) r.crm_amount = d.amount;
+      renderCrm();
+      crmBtn.textContent = '↻ CRM সিংক';
+      flash.textContent = '✔ CRM';
+      setTimeout(() => (flash.textContent = ''), 1800);
+    } finally { crmBtn.disabled = false; }
+  });
+  crmWrap.appendChild(crmStatus);
+  crmWrap.appendChild(crmBtn);
+  tdSave.appendChild(crmWrap);
+
   tr.append(tdPage, tdName, tdPhone, tdAddr, tdAd, tdStatus, tdNote, tdLast, tdSave);
   return tr;
 }

@@ -67,6 +67,12 @@
           </svg>
           <span class="tl">AI বট</span>
         </button>
+        <button data-tab="crm" class="tab">
+          <svg class="ti-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 3v18h18"/><rect x="7" y="12" width="3" height="6"/><rect x="12" y="8" width="3" height="10"/><rect x="17" y="5" width="3" height="13"/>
+          </svg>
+          <span class="tl">CRM</span>
+        </button>
       </nav>
 
       <div class="topbar-right">
@@ -324,6 +330,84 @@
               <button id="copyRefBtn" type="button" class="ghost" style="margin-top:8px">📋 URL ও সিক্রেট কপি করুন</button>
             </div>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CRM / Order integration (SafeCommerce) -->
+    <section id="tab-crm" class="tabpane hidden">
+      <div class="channels-page">
+        <div class="channel-section">
+          <div class="channel-section-head">
+            <div>
+              <h2>🧾 CRM অর্ডার ইন্টিগ্রেশন (SafeCommerce)</h2>
+              <p class="muted">ইনবক্স থেকে অর্ডার সরাসরি SafeCommerce CRM-এ যাবে। অটো চালু থাকলে কাস্টমারের ফোন <strong>ও</strong> ঠিকানা দুটোই পাওয়া গেলে নিজে থেকেই অর্ডার তৈরি হবে।</p>
+            </div>
+            <label class="switch-label" title="পুরো CRM ইন্টিগ্রেশন চালু/বন্ধ">
+              <input type="checkbox" id="crm-enabled" />
+              <span class="switch-track"></span>
+              <span class="switch-text">CRM</span>
+            </label>
+          </div>
+
+          <form id="crmForm" class="ai-form">
+            <div class="ai-grid-2">
+              <div class="ai-field">
+                <label><input type="checkbox" id="crm-auto" style="width:auto;margin-right:6px;vertical-align:middle" /> অটো অর্ডার তৈরি (ফোন+ঠিকানা এলেই)</label>
+              </div>
+              <div class="ai-field">
+                <label>অর্ডার সোর্স (ডিফল্ট)</label>
+                <input id="crm-source" type="text" placeholder="messenger" />
+              </div>
+            </div>
+
+            <div class="ai-grid-2">
+              <div class="ai-field">
+                <label>API URL</label>
+                <input id="crm-api-url" type="text" placeholder="https://safecommerce.net/api/inbound/order" />
+              </div>
+              <div class="ai-field">
+                <label>Store ID</label>
+                <input id="crm-store-id" type="text" placeholder="cmubh9rxu5pscbayg3abxnu0j" />
+              </div>
+            </div>
+
+            <div class="ai-grid-2">
+              <div class="ai-field">
+                <label>Auth হেডারের নাম</label>
+                <input id="crm-auth-header" type="text" placeholder="Authorization" />
+              </div>
+              <div class="ai-field">
+                <label>API Key / টোকেন <small id="crm-key-hint" class="muted"></small></label>
+                <input id="crm-api-key" type="password" placeholder="টোকেন পেস্ট করুন (যেমন: Bearer xxxx)" autocomplete="off" />
+              </div>
+            </div>
+
+            <div class="ai-grid-2">
+              <div class="ai-field">
+                <label>প্রোডাক্ট কোড</label>
+                <input id="crm-product-code" type="text" placeholder="beltv1" />
+              </div>
+              <div class="ai-field">
+                <label>প্রোডাক্ট নাম</label>
+                <input id="crm-product-name" type="text" placeholder="Slimming Belt" />
+              </div>
+            </div>
+
+            <div class="ai-grid-2">
+              <div class="ai-field">
+                <label>ইউনিট দাম (প্রতি পিস)</label>
+                <input id="crm-unit-price" type="number" min="0" placeholder="350" />
+              </div>
+            </div>
+
+            <div class="ai-form-actions">
+              <button type="submit" id="crm-save" class="btn-primary">CRM সেটিংস সেভ করুন</button>
+              <span id="crmSaveStatus" class="saved-flash"></span>
+              <span id="crmFormErr" class="err"></span>
+            </div>
+            <p class="muted small" style="margin-top:10px">⚠️ API টোকেন n8n-এর ক্রেডেনশিয়ালের মতোই — টোকেনটা SafeCommerce থেকে নিয়ে এখানে বসান। এটা সার্ভারে সেভ হয়, UI-তে মাস্কড থাকে।</p>
+          </form>
         </div>
       </div>
     </section>

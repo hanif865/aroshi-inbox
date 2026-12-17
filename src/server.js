@@ -12,6 +12,9 @@ import {
   getMessages,
   getLeads,
   updateLead,
+  getLeadById,
+  getCrmSettingsPublic,
+  saveCrmSettings,
   insertMessageIfNew,
   markConversationRead,
   touchConversationOnSend,
@@ -36,6 +39,7 @@ import {
   saveChannelAiConfig,
 } from './db.js';
 import { sendTextMessage, sendMediaMessage, fetchConversationMessages, fetchMedia, fetchAllConversations, fetchAllConversationMessages } from './graph.js';
+import { syncLeadToCrm, maybeAutoSyncLead } from './crm.js';
 import { storeMessages, startPoller } from './poller.js';
 import {
   cancelAllPendingAi,
@@ -219,6 +223,19 @@ app.post('/api/ai/test', needAuth, async (req, res) => {
   try {
     const out = await testAiReply(req.body || {});
     res.json({ ok: true, ...out });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
+// ---- CRM (SafeCommerce order API) settings ----
+app.get('/api/crm/settings', needAuth, (req, res) => {
+  res.json(getCrmSettingsPublic());
+});
+app.post('/api/crm/settings', needAuth, (req, res) => {
+  try {
+    const saved = saveCrmSettings(req.body || {});
+    res.json({ ok: true, settings: saved });
   } catch (e) {
     res.status(400).json({ error: e.message });
   }
@@ -511,9 +528,39 @@ app.get('/api/leads', needAuth, (req, res) => {
 });
 
 app.patch('/api/leads/:id', needAuth, (req, res) => {
-  updateLead(Number(req.params.id), req.body || {});
-  broadcast('lead', { id: Number(req.params.id) });
+  const id = Number(req.params.id);
+  updateLead(id, req.body || {});
+  broadcast('lead', { id });
   res.json({ ok: true });
+  // After a lead edit (e.g. address just filled in), auto-create the CRM order if eligible.
+  const lead = getLeadById(id);
+  if (lead && lead.conversation_id) {
+    maybeAutoSyncLead(lead.conversation_id)
+      .then(() => broadcast('lead', { id }))
+      .catch((e) => console.error('[crm] patch auto-sync:', e.message));
+  }
+});
+
+// Manually push a lead to the CRM (create or update). Used by the "CRM-এ পাঠাও" button.
+app.post('/api/leads/:id/sync', needAuth, async (req, res) => {
+  try {
+    const lead = getLeadById(Number(req.params.id));
+    if (!lead || !lead.conversation_id) return res.status(404).json({ error: 'লিড পাওয়া যায়নি' });
+    const r = await syncLeadToCrm(lead.conversation_id, { force: !!(req.body && req.body.force) });
+    if (!r.ok) {
+      const reason = {
+        crm_disabled: 'CRM ইন্টিগ্রেশন চালু নেই (CRM ট্যাবে চালু করুন)',
+        crm_unconfigured: 'CRM API URL বা কী সেট করা নেই',
+        no_lead: 'লিড পাওয়া যায়নি',
+        no_phone: 'এই লিডে ফোন নম্বর নেই',
+      }[r.skipped] || 'CRM-এ পাঠানো যায়নি';
+      return res.status(400).json({ error: reason });
+    }
+    broadcast('lead', { id: Number(req.params.id) });
+    res.json({ ok: true, ...r });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
 });
 
 app.get('/api/leads.csv', needAuth, (req, res) => {

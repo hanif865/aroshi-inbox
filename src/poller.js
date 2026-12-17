@@ -2,6 +2,7 @@
 import { fetchConversations } from './graph.js';
 import { broadcast } from './events.js';
 import { scheduleAiReply } from './ai.js';
+import { maybeAutoSyncLead } from './crm.js';
 import {
   listPages,
   getConversation,
@@ -74,7 +75,7 @@ export function storeMessages(pageId, convId, msgs, opts = {}) {
     }
     if (inserted && !fromPage) {
       const phone = extractPhone(m.message || '');
-      if (phone) setLeadPhoneIfEmpty(convId, phone);
+      if (phone) { setLeadPhoneIfEmpty(convId, phone); maybeAutoSyncLead(convId); }
       // Detect shared ad post / product card from Messenger polling if present
       const share = m.shares && Array.isArray(m.shares.data) && m.shares.data[0];
       if (share && (share.name || share.link || share.id)) {
