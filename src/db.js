@@ -65,9 +65,13 @@ function ensureColumn(table, col, type) {
   }
 }
 ensureColumn('conversations', 'page_id', 'TEXT');
+ensureColumn('conversations', 'last_read_at', 'TEXT');
+ensureColumn('conversations', 'local_unread', 'INTEGER DEFAULT 0');
 ensureColumn('messages', 'page_id', 'TEXT');
 ensureColumn('leads', 'page_id', 'TEXT');
 db.exec(`CREATE INDEX IF NOT EXISTS idx_conv_page ON conversations(page_id, last_message_at)`);
+// Initialize last_read_at for pre-existing read conversations so upgrading does not falsely mark old chats unread.
+db.exec(`UPDATE conversations SET last_read_at = last_message_at WHERE last_read_at IS NULL AND COALESCE(unread, 0) = 0 AND last_message_at IS NOT NULL`);
 
 // ---- conversations ----
 const _upConv = db.prepare(`
@@ -77,10 +81,26 @@ ON CONFLICT(id) DO UPDATE SET
   page_id           = excluded.page_id,
   customer_id       = excluded.customer_id,
   customer_name     = excluded.customer_name,
-  last_message_at   = excluded.last_message_at,
-  last_message_text = excluded.last_message_text,
-  last_from_page    = excluded.last_from_page,
-  unread            = excluded.unread,
+  last_message_at   = CASE
+                        WHEN excluded.last_message_at >= COALESCE(conversations.last_message_at, '')
+                        THEN excluded.last_message_at
+                        ELSE conversations.last_message_at
+                      END,
+  last_message_text = CASE
+                        WHEN excluded.last_message_at >= COALESCE(conversations.last_message_at, '')
+                        THEN excluded.last_message_text
+                        ELSE conversations.last_message_text
+                      END,
+  last_from_page    = CASE
+                        WHEN excluded.last_message_at >= COALESCE(conversations.last_message_at, '')
+                        THEN excluded.last_from_page
+                        ELSE conversations.last_from_page
+                      END,
+  unread            = CASE
+                        WHEN conversations.last_read_at IS NULL OR excluded.last_message_at > conversations.last_read_at
+                        THEN excluded.unread
+                        ELSE 0
+                      END,
   updated_at        = excluded.updated_at
 `);
 export function upsertConversation(c) {
@@ -97,12 +117,66 @@ export function upsertConversation(c) {
   });
 }
 
+const _incLocalUnread = db.prepare(`
+UPDATE conversations
+SET local_unread = COALESCE(local_unread, 0) + ?, updated_at = ?
+WHERE id = ?
+`);
+export function incrementLocalUnread(id, count = 1) {
+  if (!count || count <= 0) return;
+  _incLocalUnread.run(count, new Date().toISOString(), id);
+}
+
+const _markConvRead = db.prepare(`
+UPDATE conversations
+SET local_unread = 0,
+    unread = 0,
+    last_read_at = CASE
+                     WHEN COALESCE(last_message_at, '') > ? THEN last_message_at
+                     ELSE ?
+                   END,
+    updated_at = ?
+WHERE id = ?
+`);
+export function markConversationRead(id) {
+  const now = new Date().toISOString();
+  _markConvRead.run(now, now, now, id);
+}
+
+const _touchConvOnSend = db.prepare(`
+UPDATE conversations
+SET last_message_at = ?,
+    last_message_text = ?,
+    last_from_page = 1,
+    local_unread = 0,
+    unread = 0,
+    last_read_at = ?,
+    updated_at = ?
+WHERE id = ?
+`);
+export function touchConversationOnSend(id, text, createdAt) {
+  const ts = createdAt || new Date().toISOString();
+  _touchConvOnSend.run(ts, text || '', ts, ts, id);
+}
+
+export function countConversations() {
+  return db.prepare(`SELECT COUNT(*) AS n FROM conversations`).get().n;
+}
+
 export function getConversationsList(pageId) {
   let q = `
     SELECT c.*,
+           CASE
+             WHEN COALESCE(c.local_unread, 0) > 0 THEN c.local_unread
+             WHEN COALESCE(c.unread, 0) > 0 AND (c.last_read_at IS NULL OR c.last_message_at > c.last_read_at) THEN c.unread
+             ELSE 0
+           END AS unread,
            (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS msg_count,
-           l.phone  AS lead_phone,
-           l.status AS lead_status
+           l.id      AS lead_id,
+           l.phone   AS lead_phone,
+           l.address AS lead_address,
+           l.note    AS lead_note,
+           l.status  AS lead_status
     FROM conversations c
     LEFT JOIN leads l ON l.conversation_id = c.id`;
   const args = [];
@@ -134,7 +208,14 @@ export function insertMessageIfNew(m) {
   return info.changes > 0;
 }
 
-const _getMsgs = db.prepare(`SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_time ASC LIMIT ?`);
+const _getMsgs = db.prepare(`
+SELECT * FROM (
+  SELECT * FROM messages
+  WHERE conversation_id = ?
+  ORDER BY created_time DESC, rowid DESC
+  LIMIT ?
+) ORDER BY created_time ASC, rowid ASC
+`);
 export function getMessages(id, limit) {
   return _getMsgs.all(id, limit || 300).map((m) => ({
     ...m,

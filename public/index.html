@@ -4,16 +4,24 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Aroshi Shop — ইনবক্স</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
   <!-- Login -->
   <div id="login" class="login-screen hidden">
     <form id="loginForm" class="login-card">
+      <div class="login-logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
+        </svg>
+      </div>
       <h1>Aroshi ইনবক্স</h1>
-      <p>ড্যাশবোর্ডে ঢুকতে পাসওয়ার্ড দিন</p>
+      <p>মেসেজ ও অর্ডার ড্যাশবোর্ডে ঢুকতে পাসওয়ার্ড দিন</p>
       <input type="password" id="pw" placeholder="পাসওয়ার্ড" autocomplete="current-password" />
-      <button type="submit">লগইন</button>
+      <button type="submit">লগইন করুন</button>
       <div id="loginErr" class="err"></div>
     </form>
   </div>
@@ -21,23 +29,82 @@
   <!-- App -->
   <div id="app" class="hidden">
     <header class="topbar">
-      <div class="brand"><span>Aroshi ইনবক্স</span></div>
-      <select id="pageFilter" class="page-filter" title="পেজ বেছে নিন"></select>
-      <nav class="tabs">
-        <button data-tab="inbox" class="tab active">💬 ইনবক্স</button>
-        <button data-tab="orders" class="tab">📋 অর্ডার/লিড</button>
-        <button data-tab="pages" class="tab">⚙️ পেজ</button>
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
+          </svg>
+        </span>
+        <span class="brand-text">Aroshi ইনবক্স</span>
+      </div>
+
+      <nav class="tabs" aria-label="নেভিগেশন">
+        <button data-tab="inbox" class="tab active">
+          <svg class="ti-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+          </svg>
+          <span class="tl">ইনবক্স</span>
+          <span id="inboxUnreadBadge" class="tab-badge hidden">0</span>
+        </button>
+        <button data-tab="orders" class="tab">
+          <svg class="ti-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/>
+            <rect x="9" y="3" width="6" height="4" rx="1"/>
+            <path d="M9 12h6M9 16h4"/>
+          </svg>
+          <span class="tl">অর্ডার</span>
+        </button>
+        <button data-tab="pages" class="tab">
+          <svg class="ti-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+          <span class="tl">পেজ</span>
+        </button>
       </nav>
-      <button id="logout" class="ghost">লগআউট</button>
+
+      <div class="topbar-right">
+        <select id="pageFilter" class="page-filter" title="পেজ বেছে নিন"></select>
+        <button id="soundToggle" class="icon-btn" title="নতুন মেসেজ সাউন্ড চালু/বন্ধ" aria-label="সাউন্ড টগল"></button>
+        <button id="logout" class="ghost">লগআউট</button>
+      </div>
     </header>
 
     <!-- Inbox -->
     <section id="tab-inbox" class="tabpane">
-      <div class="inbox">
-        <aside class="conv-list" id="convList"></aside>
+      <div class="inbox" id="inboxShell">
+        <aside class="sidebar">
+          <div class="sidebar-top">
+            <div class="search-box">
+              <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>
+              </svg>
+              <input id="convSearch" type="text" placeholder="নাম, ফোন বা মেসেজ খুঁজুন..." autocomplete="off" />
+              <button id="convSearchClear" class="search-clear hidden" type="button" title="মুছুন" aria-label="খোঁজা মুছুন">×</button>
+            </div>
+            <div class="filter-chips" id="convFilters">
+              <button type="button" class="chip active" data-filter="all">সব</button>
+              <button type="button" class="chip" data-filter="unread">অপঠিত <span id="chipUnreadCount" class="chip-count hidden">0</span></button>
+              <button type="button" class="chip" data-filter="phone">ফোন আছে</button>
+            </div>
+          </div>
+          <div class="conv-list" id="convList"></div>
+        </aside>
+
         <main class="thread" id="thread">
-          <div class="thread-empty">বাঁ পাশ থেকে একটা কথোপকথন বেছে নিন</div>
+          <div class="thread-empty">
+            <div class="te-illustration" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
+              </svg>
+            </div>
+            <h2>Aroshi ইনবক্স</h2>
+            <p>বাম পাশের তালিকা থেকে যেকোনো কাস্টমার বেছে নিন।<br/>নতুন মেসেজ আসলে সবুজ ব্যাজ ও নোটিফিকেশন দেখতে পাবেন।</p>
+          </div>
         </main>
+
+        <!-- Collapsible Customer / Order Side Panel -->
+        <aside class="info-drawer hidden" id="infoDrawer" aria-label="কাস্টমার ও অর্ডার তথ্য"></aside>
       </div>
     </section>
 
@@ -45,7 +112,7 @@
     <section id="tab-orders" class="tabpane hidden">
       <div class="orders-toolbar">
         <select id="statusFilter">
-          <option value="all">সব</option>
+          <option value="all">সব অর্ডার</option>
           <option value="has_phone">যাদের ফোন নম্বর আছে</option>
           <option value="new">নতুন</option>
           <option value="contacted">কল করা হয়েছে</option>
@@ -99,6 +166,16 @@
       </div>
     </section>
   </div>
+
+  <!-- Image Lightbox -->
+  <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true">
+    <button id="lightboxClose" class="lightbox-close" type="button" aria-label="বন্ধ করুন">×</button>
+    <img id="lightboxImg" src="" alt="ছবি" />
+    <a id="lightboxDownload" class="lightbox-dl" href="#" target="_blank" rel="noopener">নতুন ট্যাবে খুলুন</a>
+  </div>
+
+  <!-- Toast Notifications -->
+  <div id="toastStack" class="toast-stack" aria-live="polite"></div>
 
   <script src="app.js"></script>
 </body>

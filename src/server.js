@@ -11,6 +11,8 @@ import {
   getLeads,
   updateLead,
   insertMessageIfNew,
+  markConversationRead,
+  touchConversationOnSend,
   listPagesPublic,
   getPageById,
   savePage,
@@ -76,6 +78,11 @@ app.get('/api/conversations/:id/messages', needAuth, (req, res) => {
   res.json(getMessages(req.params.id, 300));
 });
 
+app.post('/api/conversations/:id/read', needAuth, (req, res) => {
+  markConversationRead(req.params.id);
+  res.json({ ok: true });
+});
+
 app.post('/api/conversations/:id/send', needAuth, async (req, res) => {
   try {
     const text = ((req.body && req.body.text) || '').trim();
@@ -86,16 +93,19 @@ app.post('/api/conversations/:id/send', needAuth, async (req, res) => {
     if (!page) return res.status(400).json({ error: 'এই পেজের টোকেন কনফিগার করা নেই' });
     const result = await sendTextMessage(page, conv.customer_id, text);
     const mid = result.message_id || 'local_' + Date.now();
-    insertMessageIfNew({
+    const created_time = new Date().toISOString();
+    const msg = {
       mid,
       conversation_id: req.params.id,
       page_id: conv.page_id,
       from_page: 1,
       text,
       attachments: null,
-      created_time: new Date().toISOString(),
-    });
-    res.json({ ok: true, result });
+      created_time,
+    };
+    insertMessageIfNew(msg);
+    touchConversationOnSend(req.params.id, text, created_time);
+    res.json({ ok: true, result, message: msg });
   } catch (e) {
     res.status(400).json({ error: e.message });
   }
@@ -108,7 +118,7 @@ app.post('/api/conversations/:id/backfill', needAuth, async (req, res) => {
     const page = getPageById(conv.page_id);
     if (!page) return res.status(400).json({ error: 'এই পেজের টোকেন কনফিগার করা নেই' });
     const msgs = await fetchConversationMessages(page, req.params.id, 150);
-    storeMessages(conv.page_id, req.params.id, msgs);
+    storeMessages(conv.page_id, req.params.id, msgs, { trackUnread: false });
     res.json({ ok: true, count: msgs.length });
   } catch (e) {
     res.status(400).json({ error: e.message });

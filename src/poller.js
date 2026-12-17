@@ -1,6 +1,15 @@
 // Periodically pulls new messages from every configured page and stores them.
 import { fetchConversations } from './graph.js';
-import { listPages, upsertConversation, insertMessageIfNew, upsertLead, setLeadPhoneIfEmpty } from './db.js';
+import {
+  listPages,
+  getConversation,
+  countConversations,
+  upsertConversation,
+  incrementLocalUnread,
+  insertMessageIfNew,
+  upsertLead,
+  setLeadPhoneIfEmpty,
+} from './db.js';
 
 const INTERVAL = (Number(process.env.POLL_INTERVAL_SECONDS) || 12) * 1000;
 const CONV_LIMIT = Number(process.env.POLL_CONVERSATIONS) || 50;
@@ -32,8 +41,10 @@ function previewOf(m) {
   return '';
 }
 
-export function storeMessages(pageId, convId, msgs) {
+export function storeMessages(pageId, convId, msgs, opts = {}) {
+  const { trackUnread = false, lastReadAt = null, isNewConv = false } = opts;
   const sorted = msgs.slice().sort((a, b) => new Date(a.created_time) - new Date(b.created_time));
+  let newIncoming = 0;
   for (const m of sorted) {
     const fromPage = m.from && m.from.id === pageId ? 1 : 0;
     const atts = m.attachments && m.attachments.data ? m.attachments.data : null;
@@ -49,13 +60,25 @@ export function storeMessages(pageId, convId, msgs) {
     if (inserted && !fromPage) {
       const phone = extractPhone(m.message || '');
       if (phone) setLeadPhoneIfEmpty(convId, phone);
+      if (trackUnread) {
+        if (isNewConv) {
+          newIncoming++;
+        } else if (!lastReadAt || new Date(m.created_time) > new Date(lastReadAt)) {
+          newIncoming++;
+        }
+      }
     }
   }
+  if (trackUnread && newIncoming > 0) {
+    incrementLocalUnread(convId, newIncoming);
+  }
+  return newIncoming;
 }
 
-async function pollPage(page) {
+async function pollPage(page, hadExistingConvs) {
   const convs = await fetchConversations(page, CONV_LIMIT, MSG_LIMIT);
   for (const c of convs) {
+    const existing = getConversation(c.id);
     const parts = (c.participants && c.participants.data) || [];
     const cust = parts.find((p) => p.id !== page.id) || {};
     const msgs = (c.messages && c.messages.data) || [];
@@ -73,7 +96,13 @@ async function pollPage(page) {
       unread: c.unread_count || 0,
     });
     upsertLead({ conversation_id: c.id, page_id: page.id, customer_id: cust.id || '', customer_name: cust.name || '' });
-    storeMessages(page.id, c.id, msgs);
+    // Only count local unread when updating an already-known conversation or when a brand-new conversation arrives after initial sync.
+    const shouldTrackUnread = !!existing || hadExistingConvs;
+    storeMessages(page.id, c.id, msgs, {
+      trackUnread: shouldTrackUnread,
+      lastReadAt: existing ? existing.last_read_at : null,
+      isNewConv: !existing,
+    });
   }
   return convs.length;
 }
@@ -81,10 +110,11 @@ async function pollPage(page) {
 let running = false;
 async function pollOnce() {
   const pages = listPages(); // read fresh each cycle — pages added in the UI are picked up automatically
+  const hadExistingConvs = countConversations() > 0;
   let total = 0;
   for (const page of pages) {
     try {
-      total += await pollPage(page);
+      total += await pollPage(page, hadExistingConvs);
     } catch (e) {
       console.error(`[poll] ${page.name} (${page.id}): ${e.message}`);
     }
