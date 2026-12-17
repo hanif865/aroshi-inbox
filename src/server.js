@@ -16,6 +16,8 @@ import {
   getCrmSettingsRaw,
   getCrmSettingsPublic,
   saveCrmSettings,
+  getNudgeSettingsPublic,
+  saveNudgeSettings,
   insertMessageIfNew,
   markConversationRead,
   touchConversationOnSend,
@@ -41,6 +43,7 @@ import {
 } from './db.js';
 import { sendTextMessage, sendMediaMessage, fetchConversationMessages, fetchMedia, fetchAllConversations, fetchAllConversationMessages } from './graph.js';
 import { syncLeadToCrm, maybeAutoSyncLead, handleSafeCommerceEvent } from './crm.js';
+import { startNudger } from './nudger.js';
 import { storeMessages, startPoller } from './poller.js';
 import {
   cancelAllPendingAi,
@@ -236,6 +239,19 @@ app.get('/api/crm/settings', needAuth, (req, res) => {
 app.post('/api/crm/settings', needAuth, (req, res) => {
   try {
     const saved = saveCrmSettings(req.body || {});
+    res.json({ ok: true, settings: saved });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
+// ---- Re-engage nudge settings ----
+app.get('/api/nudge/settings', needAuth, (req, res) => {
+  res.json(getNudgeSettingsPublic());
+});
+app.post('/api/nudge/settings', needAuth, (req, res) => {
+  try {
+    const saved = saveNudgeSettings(req.body || {});
     res.json({ ok: true, settings: saved });
   } catch (e) {
     res.status(400).json({ error: e.message });
@@ -638,4 +654,5 @@ app.listen(PORT, () => {
   seedPages();
   startPoller();
   startWhatsApp();
+  startNudger();
 });

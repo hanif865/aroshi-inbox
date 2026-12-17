@@ -309,6 +309,53 @@
           <div id="aiChannelsList" class="ai-channels-list"></div>
         </div>
 
+        <!-- Re-engage sales nudge scheduler -->
+        <div class="channel-section">
+          <div class="channel-section-head">
+            <div>
+              <h2>💬 রি-এনগেজ ফলো-আপ (সেলস নাজ)</h2>
+              <p class="muted">যে কাস্টমার নক করে চুপ হয়ে গেছে (অর্ডার করেনি) তাকে কিছুক্ষণ পর একটা নরম ফলো-আপ মেসেজ পাঠায়। কাস্টমারপ্রতি একবারই। (n8n "Re-engage Follow-up"-এর বদলে)</p>
+            </div>
+            <label class="switch-label" title="রি-এনগেজ নাজ চালু/বন্ধ">
+              <input type="checkbox" id="nudge-enabled" />
+              <span class="switch-track"></span>
+              <span class="switch-text">নাজ</span>
+            </label>
+          </div>
+
+          <form id="nudgeForm" class="ai-form">
+            <div class="ai-grid-2">
+              <div class="ai-field">
+                <label>কত মিনিট চুপ থাকলে নাজ পাঠাবে (সর্বনিম্ন)</label>
+                <input id="nudge-min" type="number" min="1" max="1440" placeholder="12" />
+              </div>
+              <div class="ai-field">
+                <label>সর্বোচ্চ কত ঘণ্টা পর্যন্ত (এর বেশি পুরনো হলে আর নাজ নয়)</label>
+                <input id="nudge-max" type="number" min="1" max="168" placeholder="6" />
+              </div>
+            </div>
+            <div class="ai-grid-2">
+              <div class="ai-field">
+                <label>চেক ইন্টারভাল (মিনিট)</label>
+                <input id="nudge-interval" type="number" min="1" max="120" placeholder="5" />
+              </div>
+              <div class="ai-field">
+                <label>সম্বোধন (ডিফল্ট)</label>
+                <input id="nudge-honorific" type="text" placeholder="আপু" />
+              </div>
+            </div>
+            <div class="ai-field">
+              <label>নাজ টেমপ্লেট (প্রতি লাইনে একটি; <code>{g}</code> = কাস্টমারের নাম+সম্বোধন; র‍্যান্ডম একটি পাঠানো হয়)</label>
+              <textarea id="nudge-templates" rows="6" placeholder="হ্যালো {g} 🙂 আমাদের প্রোডাক্টটা নিয়ে কিছু জানতে চান?"></textarea>
+            </div>
+            <div class="ai-form-actions">
+              <button type="submit" id="nudge-save" class="btn-primary">নাজ সেটিংস সেভ করুন</button>
+              <span id="nudgeSaveStatus" class="saved-flash"></span>
+              <span id="nudgeFormErr" class="err"></span>
+            </div>
+          </form>
+        </div>
+
         <!-- Live AI Test Sandbox + Messenger Ad Referral Bridge -->
         <div class="ai-grid-2">
           <div class="channel-section">

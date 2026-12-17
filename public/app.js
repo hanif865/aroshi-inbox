@@ -686,7 +686,7 @@ function switchTab(tab) {
   $('#tab-crm').classList.toggle('hidden', tab !== 'crm');
   if (tab === 'orders') loadLeads();
   if (tab === 'pages') { loadWaAccounts(); loadPagesAdmin(); }
-  if (tab === 'ai') { loadPages().then(() => loadAiSettings(true)); }
+  if (tab === 'ai') { loadPages().then(() => loadAiSettings(true)); loadNudgeSettings(); }
   if (tab === 'crm') loadCrmSettings();
 }
 
@@ -893,6 +893,61 @@ $('#copyScWebhookBtn').addEventListener('click', () => {
       setTimeout(() => { b.textContent = '📋 URL ও সিক্রেট কপি করুন'; }, 1800);
     }).catch(() => {});
   }
+});
+
+// ---------- Re-engage nudge settings ----------
+async function loadNudgeSettings() {
+  try {
+    const res = await api('/api/nudge/settings');
+    const s = await res.json();
+    state.nudgeSettings = s;
+    populateNudgeForm();
+  } catch {}
+}
+
+function populateNudgeForm() {
+  const s = state.nudgeSettings;
+  if (!s) return;
+  $('#nudge-enabled').checked = !!s.enabled;
+  $('#nudge-min').value = String(s.min_minutes ?? 12);
+  $('#nudge-max').value = String(s.max_hours ?? 6);
+  $('#nudge-interval').value = String(s.interval_minutes ?? 5);
+  $('#nudge-honorific').value = s.honorific || 'আপু';
+  $('#nudge-templates').value = s.templates || '';
+}
+
+$('#nudge-enabled').addEventListener('change', async () => {
+  try {
+    const res = await api('/api/nudge/settings', { method: 'POST', body: JSON.stringify({ enabled: $('#nudge-enabled').checked }) });
+    if (res.ok) { const d = await res.json(); state.nudgeSettings = d.settings; }
+  } catch {}
+});
+
+$('#nudgeForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('#nudgeFormErr').textContent = '';
+  $('#nudgeSaveStatus').textContent = '';
+  const btn = $('#nudge-save');
+  btn.disabled = true;
+  try {
+    const res = await api('/api/nudge/settings', {
+      method: 'POST',
+      body: JSON.stringify({
+        enabled: $('#nudge-enabled').checked,
+        min_minutes: Number($('#nudge-min').value),
+        max_hours: Number($('#nudge-max').value),
+        interval_minutes: Number($('#nudge-interval').value),
+        honorific: $('#nudge-honorific').value.trim(),
+        templates: $('#nudge-templates').value,
+      }),
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) { $('#nudgeFormErr').textContent = d.error || 'সেভ করা যায়নি'; return; }
+    state.nudgeSettings = d.settings;
+    populateNudgeForm();
+    $('#nudgeSaveStatus').textContent = '✔ সেভ হয়েছে';
+    setTimeout(() => { $('#nudgeSaveStatus').textContent = ''; }, 2200);
+  } finally { btn.disabled = false; }
 });
 
 $('#crmForm').addEventListener('submit', async (e) => {

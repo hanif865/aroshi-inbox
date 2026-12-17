@@ -114,6 +114,18 @@ CREATE TABLE IF NOT EXISTS crm_settings (
   sc_webhook_secret TEXT DEFAULT '',
   updated_at    TEXT
 );
+
+CREATE TABLE IF NOT EXISTS nudge_settings (
+  id              INTEGER PRIMARY KEY CHECK (id = 1),
+  enabled         INTEGER DEFAULT 0,
+  min_minutes     INTEGER DEFAULT 12,
+  max_hours       INTEGER DEFAULT 6,
+  interval_minutes INTEGER DEFAULT 5,
+  batch_limit     INTEGER DEFAULT 25,
+  honorific       TEXT DEFAULT 'আপু',
+  templates       TEXT DEFAULT '',
+  updated_at      TEXT
+);
 `);
 
 // ---- migrate older (single-page) databases ----
@@ -152,6 +164,8 @@ ensureColumn('leads', 'crm_status', 'TEXT');
 ensureColumn('leads', 'crm_amount', 'INTEGER');
 ensureColumn('leads', 'crm_synced_at', 'TEXT');
 ensureColumn('crm_settings', 'sc_webhook_secret', 'TEXT');
+ensureColumn('conversations', 'last_nudge_at', 'TEXT');
+ensureColumn('conversations', 'nudge_count', 'INTEGER DEFAULT 0');
 db.exec(`CREATE INDEX IF NOT EXISTS idx_conv_page ON conversations(page_id, last_message_at)`);
 db.exec(`UPDATE conversations SET channel = 'messenger' WHERE channel IS NULL OR channel = ''`);
 db.exec(`UPDATE leads SET channel = 'messenger' WHERE channel IS NULL OR channel = ''`);
@@ -780,6 +794,97 @@ export function saveCrmSettings(fields = {}) {
     productCode, productName, unitPrice, defaultSource, new Date().toISOString()
   );
   return getCrmSettingsPublic();
+}
+
+// ---- Re-engage nudge settings + candidate selection ----
+const DEFAULT_NUDGE_TEMPLATES = [
+  'হ্যালো {g} 🙂 আমাদের স্লিমিং বেল্টটা নিয়ে কিছু জানার ছিল? আমি আছি, নিশ্চিন্তে বলুন 🌸',
+  '{g}, একটু আগে কথা হচ্ছিল 🙂 বেল্টটা নিয়ে কোনো প্রশ্ন থাকলে বলুন, বুঝিয়ে দিচ্ছি।',
+  '{g} 🌸 বেল্টটা নেবেন কি ভাবছেন? সাইজ বা দাম নিয়ে কিছু জানার থাকলে বলুন।',
+  '{g} 🙂 আপনি তো বেল্টটার ব্যাপারে জানতে চাইছিলেন—এখনো কিছু জানার আছে কি?',
+  'হ্যালো {g} 💕 চাইলে আপনার জন্য সাইজটা মিলিয়ে দিতে পারি, একটু বলবেন?',
+  '{g}, কোনো দ্বিধা থাকলে আমাকে বলুন 🙂 সব খুলে বলছি, তারপর সিদ্ধান্ত নেবেন।',
+  '{g} 🌸 আমাদের অফারটা কিন্তু এখনো চলছে—নিতে চাইলে বলুন, অর্ডারটা রেডি করে দিই।',
+  'হ্যালো {g} 💪 অনেকেই নিচ্ছেন আর ভালো রেজাল্ট পাচ্ছেন; আপনিও চাইলে আজই অর্ডার করে দিতে পারি।',
+  '{g} 🙂 দাম বা ডেলিভারি নিয়ে কোনো প্রশ্ন থাকলে বলুন—ডেলিভারি কিন্তু ফ্রি 🌸',
+  '{g}, এখনো ভাবছেন? 🙂 অফার থাকতে থাকতে নিয়ে নিন, পরে দাম বেড়ে যেতে পারে।',
+].join('\n');
+
+function ensureNudgeSettingsRow() {
+  const row = db.prepare(`SELECT * FROM nudge_settings WHERE id = 1`).get();
+  if (!row) {
+    db.prepare(`
+      INSERT INTO nudge_settings (id, enabled, min_minutes, max_hours, interval_minutes, batch_limit, honorific, templates, updated_at)
+      VALUES (1, 0, 12, 6, 5, 25, 'আপু', ?, ?)
+    `).run(DEFAULT_NUDGE_TEMPLATES, new Date().toISOString());
+  } else if (!row.templates) {
+    db.prepare(`UPDATE nudge_settings SET templates = ? WHERE id = 1`).run(DEFAULT_NUDGE_TEMPLATES);
+  }
+}
+ensureNudgeSettingsRow();
+
+export function getNudgeSettingsRaw() {
+  ensureNudgeSettingsRow();
+  return db.prepare(`SELECT * FROM nudge_settings WHERE id = 1`).get();
+}
+
+export function getNudgeSettingsPublic() {
+  const s = getNudgeSettingsRaw();
+  return {
+    enabled: !!s.enabled,
+    min_minutes: Number(s.min_minutes ?? 12),
+    max_hours: Number(s.max_hours ?? 6),
+    interval_minutes: Number(s.interval_minutes ?? 5),
+    batch_limit: Number(s.batch_limit ?? 25),
+    honorific: s.honorific || 'আপু',
+    templates: s.templates || '',
+  };
+}
+
+export function saveNudgeSettings(fields = {}) {
+  const cur = getNudgeSettingsRaw();
+  const enabled = fields.enabled !== undefined ? (fields.enabled ? 1 : 0) : cur.enabled;
+  const minMinutes = fields.min_minutes !== undefined ? Math.max(1, Math.min(1440, Number(fields.min_minutes) || 12)) : cur.min_minutes;
+  const maxHours = fields.max_hours !== undefined ? Math.max(1, Math.min(168, Number(fields.max_hours) || 6)) : cur.max_hours;
+  const intervalMinutes = fields.interval_minutes !== undefined ? Math.max(1, Math.min(120, Number(fields.interval_minutes) || 5)) : cur.interval_minutes;
+  const batchLimit = fields.batch_limit !== undefined ? Math.max(1, Math.min(200, Number(fields.batch_limit) || 25)) : cur.batch_limit;
+  const honorific = fields.honorific !== undefined ? (String(fields.honorific).trim() || 'আপু') : cur.honorific;
+  const templates = fields.templates !== undefined ? String(fields.templates) : cur.templates;
+  db.prepare(`
+    UPDATE nudge_settings
+    SET enabled = ?, min_minutes = ?, max_hours = ?, interval_minutes = ?, batch_limit = ?, honorific = ?, templates = ?, updated_at = ?
+    WHERE id = 1
+  `).run(enabled, minMinutes, maxHours, intervalMinutes, batchLimit, honorific, templates, new Date().toISOString());
+  return getNudgeSettingsPublic();
+}
+
+// Conversations eligible for a re-engage nudge: we replied last, the customer went
+// quiet for between min and max, no order yet, not paused, never nudged before.
+export function getNudgeCandidates({ minIso, maxIso, limit = 25 }) {
+  return db.prepare(`
+    SELECT c.id, c.page_id, c.customer_id, COALESCE(c.channel, 'messenger') AS channel,
+           c.last_message_at, COALESCE(c.nudge_count, 0) AS nudge_count,
+           l.customer_name, l.status, l.order_id
+    FROM conversations c
+    LEFT JOIN leads l ON l.conversation_id = c.id
+    WHERE COALESCE(c.channel, 'messenger') = 'messenger'
+      AND c.customer_id IS NOT NULL AND c.customer_id <> ''
+      AND c.last_from_page = 1
+      AND COALESCE(c.nudge_count, 0) = 0
+      AND COALESCE(c.ai_paused, 0) = 0
+      AND (c.ai_paused_until IS NULL OR c.ai_paused_until < ?)
+      AND c.last_message_at <= ?
+      AND c.last_message_at >= ?
+      AND (l.order_id IS NULL OR l.order_id = '')
+      AND (l.status IS NULL OR l.status NOT IN ('confirmed','done','cancelled','contacted'))
+    ORDER BY c.last_message_at DESC
+    LIMIT ?
+  `).all(new Date().toISOString(), minIso, maxIso, Number(limit) || 25);
+}
+
+export function markNudged(convId) {
+  db.prepare(`UPDATE conversations SET nudge_count = COALESCE(nudge_count, 0) + 1, last_nudge_at = ? WHERE id = ?`)
+    .run(new Date().toISOString(), String(convId));
 }
 
 export default db;

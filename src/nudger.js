@@ -1,0 +1,88 @@
+// Re-engage sales nudge scheduler — sends ONE gentle follow-up to customers who
+// inquired, got a reply, then went quiet without ordering.
+// Replaces the n8n "Dizara — Re-engage Follow-up" workflow.
+import {
+  getNudgeSettingsRaw,
+  getNudgeCandidates,
+  markNudged,
+  getPageById,
+  insertMessageIfNew,
+  touchConversationOnSend,
+} from './db.js';
+import { sendTextMessage } from './graph.js';
+import { broadcast } from './events.js';
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function buildGreet(name, honorific) {
+  const first = String(name || '').trim().split(/\s+/)[0] || '';
+  const hon = honorific || 'আপু';
+  return first ? `${first} ${hon}` : hon;
+}
+
+function pickTemplate(templatesText) {
+  const list = String(templatesText || '')
+    .split('\n')
+    .map((t) => t.trim())
+    .filter(Boolean);
+  if (!list.length) return 'হ্যালো {g} 🙂 আমাদের প্রোডাক্টটা নিয়ে কিছু জানতে চান?';
+  return list[Math.floor(Math.random() * list.length)];
+}
+
+async function runNudgeCycle(s) {
+  const now = Date.now();
+  const minIso = new Date(now - Number(s.min_minutes || 12) * 60000).toISOString();
+  const maxIso = new Date(now - Number(s.max_hours || 6) * 3600000).toISOString();
+  const candidates = getNudgeCandidates({ minIso, maxIso, limit: Number(s.batch_limit || 25) });
+  if (!candidates.length) return 0;
+
+  let sent = 0;
+  for (const c of candidates) {
+    const page = getPageById(c.page_id);
+    if (!page || !page.token) { markNudged(c.id); continue; }
+    const greet = buildGreet(c.customer_name, s.honorific);
+    const text = pickTemplate(s.templates).split('{g}').join(greet);
+    try {
+      await sendTextMessage(page, c.customer_id, text);
+      const created_time = new Date().toISOString();
+      const mid = 'nudge_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+      const msg = { mid, conversation_id: c.id, page_id: c.page_id, from_page: 1, text, attachments: null, created_time };
+      insertMessageIfNew(msg);
+      touchConversationOnSend(c.id, text, created_time);
+      broadcast('message', { conversation_id: c.id, page_id: c.page_id, channel: 'messenger', messages: [msg], incoming_count: 0 });
+      sent++;
+    } catch (e) {
+      console.error(`[nudge] send failed for ${c.id}:`, e.message);
+    } finally {
+      // Mark regardless so a customer is nudged at most once (matches the n8n flow).
+      markNudged(c.id);
+    }
+    await sleep(400); // gentle pacing to avoid Graph API bursts
+  }
+  if (sent) console.log(`[nudge] sent ${sent} re-engage message(s)`);
+  return sent;
+}
+
+let lastRunMs = 0;
+let ticking = false;
+
+export function startNudger() {
+  // Fixed 60s tick; each run honours the configured interval and enabled flag.
+  setInterval(async () => {
+    if (ticking) return;
+    ticking = true;
+    try {
+      const s = getNudgeSettingsRaw();
+      if (!s.enabled) return;
+      const intervalMs = Math.max(1, Number(s.interval_minutes || 5)) * 60000;
+      if (Date.now() - lastRunMs < intervalMs) return;
+      lastRunMs = Date.now();
+      await runNudgeCycle(s);
+    } catch (e) {
+      console.error('[nudge] cycle error:', e.message);
+    } finally {
+      ticking = false;
+    }
+  }, 60000);
+  console.log('[nudge] re-engage scheduler started (checks every 60s)');
+}
