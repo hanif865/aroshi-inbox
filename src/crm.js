@@ -1,6 +1,18 @@
-// SafeCommerce CRM order integration — create/update orders from the inbox.
-// Replaces the n8n "Dizara — Save/Update Order" sub-workflow.
-import { getCrmSettingsRaw, getLeadByConversation, getConversation, setLeadCrmResult } from './db.js';
+// SafeCommerce CRM order integration — create/update orders from the inbox,
+// and handle post-purchase order-status events.
+// Replaces the n8n "Dizara — Save/Update Order" + "SafeCommerce Events" workflows.
+import {
+  getCrmSettingsRaw,
+  getLeadByConversation,
+  getLeadByOrderId,
+  getConversation,
+  getPageById,
+  setLeadCrmResult,
+  insertMessageIfNew,
+  touchConversationOnSend,
+} from './db.js';
+import { sendTaggedMessage } from './graph.js';
+import { broadcast } from './events.js';
 
 // Build the inbound-order request body from a lead + its conversation.
 function buildOrderBody(lead, conv, cfg, { includeOrderId = false } = {}) {
@@ -99,4 +111,101 @@ export async function maybeAutoSyncLead(convId) {
   } catch (e) {
     console.error(`[crm] auto-sync error for ${convId}:`, e.message);
   }
+}
+
+// ---- Post-purchase order-status follow-up (SafeCommerce → customer) ----
+// Ports the n8n "Decide Follow-up" logic: maps a CRM event to a Bengali Messenger
+// message. Returns { send, message, tag, orderId, psid, channel, consignmentId, event }.
+export function decideFollowup(payload) {
+  const b = (payload && (payload.body || payload)) || {};
+  const event = b.event || '';
+  const data = b.data || {};
+  const order = b.order || {};
+  const orderId = b.orderId || order.id || '';
+  const psid = String(order.contactRef || '');
+  const channel = String(order.channel || '').toLowerCase();
+  const consignmentId = String(order.consignmentId || '');
+  const trackingUrl = consignmentId
+    ? ('https://merchant.pathao.com/public-tracking?consignment_id=' + consignmentId)
+    : '';
+
+  let send = false;
+  let message = '';
+  const tag = 'POST_PURCHASE_UPDATE';
+
+  if (event === 'order.note_changed') {
+    const to = String(data.to || '');
+    if (to && /কল|ধরে না|বন্ধ|পরে|ব্যস্ত|call|busy|later/i.test(to)) {
+      send = true;
+      message = 'আসসালামু আলাইকুম আপু 🙂 অর্ডারটা কনফার্ম করতে কল দিয়েছিলাম, কিন্তু আপনাকে পাইনি। একটু জানাবেন কখন কল দিলে সুবিধা হয়? আপনার অর্ডারটা রেডি আছে 🌸';
+    }
+  } else if (event === 'order.status_changed') {
+    const to = String(data.to || '').toLowerCase();
+    if (to === 'confirmed') {
+      send = true;
+      message = 'সুখবর আপু 🎉 আপনার অর্ডারটা প্যাকিং হয়ে গেছে, খুব শীঘ্রই কুরিয়ারে পাঠিয়ে দেওয়া হবে। একটু অপেক্ষা করুন 🌸';
+    }
+  } else if (event === 'order.courier_updated') {
+    const phase = String(data.phase || '').toLowerCase();
+    const st = String(data.status || data.event || '').toLowerCase();
+    if (phase === 'delivered' || (!phase && /deliver/.test(st))) {
+      send = true;
+      message = 'আপনার অর্ডারটি হাতে পেয়েছেন জেনে ভালো লাগল আপু 🥰 আমাদের থেকে নেওয়ার জন্য ধন্যবাদ! ব্যবহার নিয়ে কোনো প্রশ্ন থাকলে নিশ্চিন্তে জানাবেন 💪';
+    } else if (phase === 'shipped') {
+      send = true;
+      message = 'আপনার অর্ডারটা কুরিয়ারে পাঠিয়ে দিয়েছি আপু 🚚 শীঘ্রই আপনার কাছে পৌঁছে যাবে ইনশাআল্লাহ।' + (trackingUrl ? (' ট্র্যাক করুন: ' + trackingUrl) : '');
+    } else if (phase === 'assigned_for_delivery') {
+      send = true;
+      message = 'আপনার অর্ডারটা আজ ডেলিভারির জন্য বের হয়েছে আপু 📦 দয়া করে ফোনটা একটু খোলা রাখবেন, ডেলিভারি ম্যান কল দিতে পারেন 🙂';
+    }
+  }
+
+  // Only Messenger is handled here (WhatsApp order updates go elsewhere).
+  if (send && channel && channel !== 'messenger') send = false;
+
+  return { send, message, tag, orderId, psid, channel, consignmentId, event };
+}
+
+// Handle one SafeCommerce webhook event end-to-end: decide → find customer/page →
+// send the tagged Messenger message → log it into the inbox thread. Never throws.
+export async function handleSafeCommerceEvent(payload) {
+  const d = decideFollowup(payload);
+  if (!d.send) return { ok: true, matched: false, reason: 'no_rule', event: d.event };
+
+  // Find the lead/conversation this order maps to (created in the inbox, Phase 1).
+  const lead = d.orderId ? getLeadByOrderId(d.orderId) : null;
+  const psid = d.psid || (lead && lead.customer_id) || '';
+  const pageId = lead && lead.page_id ? lead.page_id : '';
+  const convId = lead && lead.conversation_id ? lead.conversation_id : '';
+
+  if (!psid || !pageId) {
+    return { ok: true, matched: false, reason: 'no_customer_or_page', orderId: d.orderId };
+  }
+  const page = getPageById(pageId);
+  if (!page || !page.token) {
+    return { ok: true, matched: false, reason: 'no_page_token', orderId: d.orderId };
+  }
+
+  await sendTaggedMessage(page, psid, d.message, d.tag);
+
+  // Log the outgoing update into the conversation so it shows in the inbox.
+  if (convId) {
+    const created_time = new Date().toISOString();
+    const mid = 'sc_' + d.event + '_' + Date.now();
+    const msg = {
+      mid,
+      conversation_id: convId,
+      page_id: pageId,
+      from_page: 1,
+      text: d.message,
+      attachments: null,
+      created_time,
+    };
+    insertMessageIfNew(msg);
+    touchConversationOnSend(convId, d.message, created_time);
+    broadcast('message', { conversation_id: convId, page_id: pageId, channel: 'messenger', messages: [msg], incoming_count: 0 });
+  }
+
+  console.log(`[crm] sent ${d.event} follow-up for order ${d.orderId} → psid ${psid}`);
+  return { ok: true, matched: true, sent: true, event: d.event, orderId: d.orderId };
 }

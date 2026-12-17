@@ -13,6 +13,7 @@ import {
   getLeads,
   updateLead,
   getLeadById,
+  getCrmSettingsRaw,
   getCrmSettingsPublic,
   saveCrmSettings,
   insertMessageIfNew,
@@ -39,7 +40,7 @@ import {
   saveChannelAiConfig,
 } from './db.js';
 import { sendTextMessage, sendMediaMessage, fetchConversationMessages, fetchMedia, fetchAllConversations, fetchAllConversationMessages } from './graph.js';
-import { syncLeadToCrm, maybeAutoSyncLead } from './crm.js';
+import { syncLeadToCrm, maybeAutoSyncLead, handleSafeCommerceEvent } from './crm.js';
 import { storeMessages, startPoller } from './poller.js';
 import {
   cancelAllPendingAi,
@@ -285,6 +286,21 @@ app.post('/api/webhook/referral', (req, res) => {
   } catch (e) {
     res.status(400).json({ error: e.message });
   }
+});
+
+// ---- SafeCommerce order-status webhook (post-purchase follow-up) ----
+// Point the SafeCommerce events webhook here. Secret via X-Webhook-Secret header or ?secret.
+app.post('/api/webhook/safecommerce', (req, res) => {
+  const secret = (getCrmSettingsRaw().sc_webhook_secret || '').trim();
+  const supplied = String(req.headers['x-webhook-secret'] || req.query.secret || '').trim();
+  if (!secret || supplied !== secret) {
+    return res.status(401).json({ error: 'invalid webhook secret' });
+  }
+  // Acknowledge immediately, then process (sends a Messenger message).
+  res.json({ ok: true });
+  handleSafeCommerceEvent(req.body || {})
+    .then((r) => { if (r && r.matched) console.log('[crm] sc-event handled:', JSON.stringify(r)); })
+    .catch((e) => console.error('[crm] sc-event error:', e.message));
 });
 
 // ---- inbox ----

@@ -111,6 +111,7 @@ CREATE TABLE IF NOT EXISTS crm_settings (
   product_name  TEXT DEFAULT 'Slimming Belt',
   unit_price    INTEGER DEFAULT 350,
   default_source TEXT DEFAULT 'messenger',
+  sc_webhook_secret TEXT DEFAULT '',
   updated_at    TEXT
 );
 `);
@@ -150,6 +151,7 @@ ensureColumn('leads', 'order_id', 'TEXT');
 ensureColumn('leads', 'crm_status', 'TEXT');
 ensureColumn('leads', 'crm_amount', 'INTEGER');
 ensureColumn('leads', 'crm_synced_at', 'TEXT');
+ensureColumn('crm_settings', 'sc_webhook_secret', 'TEXT');
 db.exec(`CREATE INDEX IF NOT EXISTS idx_conv_page ON conversations(page_id, last_message_at)`);
 db.exec(`UPDATE conversations SET channel = 'messenger' WHERE channel IS NULL OR channel = ''`);
 db.exec(`UPDATE leads SET channel = 'messenger' WHERE channel IS NULL OR channel = ''`);
@@ -427,6 +429,12 @@ export function updateLead(id, fields) {
 
 export function getLeadById(id) {
   return db.prepare(`SELECT * FROM leads WHERE id = ?`).get(Number(id));
+}
+
+export function getLeadByOrderId(orderId) {
+  const oid = String(orderId || '').trim();
+  if (!oid) return null;
+  return db.prepare(`SELECT * FROM leads WHERE order_id = ? ORDER BY updated_at DESC LIMIT 1`).get(oid);
 }
 
 // Record the result of a CRM push on the lead (order id / status / amount).
@@ -708,14 +716,18 @@ function ensureCrmSettingsRow() {
   const row = db.prepare(`SELECT * FROM crm_settings WHERE id = 1`).get();
   if (!row) {
     const now = new Date().toISOString();
+    const secret = crypto.randomBytes(16).toString('hex');
     db.prepare(`
-      INSERT INTO crm_settings (id, enabled, auto_create, api_url, store_id, auth_header, api_key, product_code, product_name, unit_price, default_source, updated_at)
-      VALUES (1, 0, 1, 'https://safecommerce.net/api/inbound/order', ?, 'Authorization', ?, 'beltv1', 'Slimming Belt', 350, 'messenger', ?)
+      INSERT INTO crm_settings (id, enabled, auto_create, api_url, store_id, auth_header, api_key, product_code, product_name, unit_price, default_source, sc_webhook_secret, updated_at)
+      VALUES (1, 0, 1, 'https://safecommerce.net/api/inbound/order', ?, 'Authorization', ?, 'beltv1', 'Slimming Belt', 350, 'messenger', ?, ?)
     `).run(
       process.env.SAFECOMMERCE_STORE_ID || '',
       process.env.SAFECOMMERCE_API_KEY || '',
+      secret,
       now
     );
+  } else if (!row.sc_webhook_secret) {
+    db.prepare(`UPDATE crm_settings SET sc_webhook_secret = ? WHERE id = 1`).run(crypto.randomBytes(16).toString('hex'));
   }
 }
 ensureCrmSettingsRow();
@@ -739,6 +751,7 @@ export function getCrmSettingsPublic() {
     product_name: s.product_name || 'Slimming Belt',
     unit_price: Number(s.unit_price ?? 350),
     default_source: s.default_source || 'messenger',
+    sc_webhook_secret: s.sc_webhook_secret || '',
   };
 }
 

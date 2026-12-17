@@ -95,6 +95,30 @@ export async function sendTextMessage(page, psid, text) {
   return data;
 }
 
+// Send a message with a Messenger message tag (e.g. POST_PURCHASE_UPDATE) so it can
+// be delivered outside the 24-hour window. Used for order-status follow-ups.
+export async function sendTaggedMessage(page, psid, text, tag = 'POST_PURCHASE_UPDATE') {
+  if (!psid) throw new Error('কাস্টমার আইডি পাওয়া যায়নি।');
+  const url = `${BASE}/${V}/${page.id}/messages?access_token=${encodeURIComponent(page.token)}`;
+  const body = {
+    recipient: { id: psid },
+    messaging_type: 'MESSAGE_TAG',
+    tag,
+    message: { text },
+  };
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  let data;
+  try { data = await res.json(); } catch { data = {}; }
+  if (!res.ok || data.error) {
+    throw new Error((data.error && data.error.message) || 'মেসেজ পাঠানো যায়নি।');
+  }
+  return data;
+}
+
 // Send an image / audio / video / file directly via multipart/form-data to Graph Send API.
 export async function sendMediaMessage(page, psid, { buffer, filename, mimeType }) {
   if (!psid) throw new Error('কাস্টমার আইডি পাওয়া যায়নি।');

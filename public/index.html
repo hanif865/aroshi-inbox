@@ -409,6 +409,17 @@
             <p class="muted small" style="margin-top:10px">⚠️ API টোকেন n8n-এর ক্রেডেনশিয়ালের মতোই — টোকেনটা SafeCommerce থেকে নিয়ে এখানে বসান। এটা সার্ভারে সেভ হয়, UI-তে মাস্কড থাকে।</p>
           </form>
         </div>
+
+        <!-- Post-purchase order-status webhook -->
+        <div class="channel-section">
+          <h3 style="margin:0 0 8px">📦 অর্ডার-স্ট্যাটাস ফলো-আপ (SafeCommerce ওয়েবহুক)</h3>
+          <p class="muted small" style="margin:0 0 10px">অর্ডার confirmed/shipped/delivered/ডেলিভারির জন্য বের হলে কাস্টমারকে অটো Messenger আপডেট পাঠায় (n8n "SafeCommerce Events"-এর বদলে)। SafeCommerce-এর ইভেন্ট ওয়েবহুক নিচের URL-এ POST করতে সেট করুন, আর n8n-এর পুরনোটা বন্ধ করে দিন:</p>
+          <div class="ref-box">
+            <div><strong>URL:</strong> <code id="scWebhookUrl"></code></div>
+            <div><strong>Header:</strong> <code>X-Webhook-Secret: <span id="scWebhookSecret"></span></code></div>
+            <button id="copyScWebhookBtn" type="button" class="ghost" style="margin-top:8px">📋 URL ও সিক্রেট কপি করুন</button>
+          </div>
+        </div>
       </div>
     </section>
   </div>

@@ -876,7 +876,24 @@ function populateCrmForm() {
   $('#crm-product-code').value = s.product_code || 'beltv1';
   $('#crm-product-name').value = s.product_name || 'Slimming Belt';
   $('#crm-unit-price').value = String(s.unit_price ?? 350);
+
+  const scUrl = `${location.origin}/api/webhook/safecommerce`;
+  $('#scWebhookUrl').textContent = scUrl;
+  $('#scWebhookSecret').textContent = s.sc_webhook_secret || '';
 }
+
+$('#copyScWebhookBtn').addEventListener('click', () => {
+  const url = $('#scWebhookUrl').textContent;
+  const sec = $('#scWebhookSecret').textContent;
+  const snippet = `URL: ${url}\nHeader: X-Webhook-Secret: ${sec}`;
+  if (navigator.clipboard) {
+    navigator.clipboard.writeText(snippet).then(() => {
+      const b = $('#copyScWebhookBtn');
+      b.textContent = '✓ কপি হয়েছে!';
+      setTimeout(() => { b.textContent = '📋 URL ও সিক্রেট কপি করুন'; }, 1800);
+    }).catch(() => {});
+  }
+});
 
 $('#crmForm').addEventListener('submit', async (e) => {
   e.preventDefault();
