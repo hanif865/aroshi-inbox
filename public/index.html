@@ -61,9 +61,16 @@
           </svg>
           <span class="tl">চ্যানেল</span>
         </button>
+        <button data-tab="ai" class="tab">
+          <svg class="ti-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="11" width="18" height="10" rx="2"/><circle cx="12" cy="5" r="2"/><path d="M12 7v4"/><line x1="8" y1="16" x2="8" y2="16"/><line x1="16" y1="16" x2="16" y2="16"/>
+          </svg>
+          <span class="tl">AI বট</span>
+        </button>
       </nav>
 
       <div class="topbar-right">
+        <button id="aiMasterToggle" class="ai-master-btn hidden" type="button" title="সকল চ্যানেলের AI অটো-রিপ্লাই চালু বা বন্ধ করুন">🤖 AI বন্ধ</button>
         <span id="liveIndicator" class="live-pill hidden" title="রিয়েল-টাইম কানেকশন"><span class="live-dot"></span><span class="live-txt">লাইভ</span></span>
         <select id="pageFilter" class="page-filter" title="পেজ বেছে নিন"></select>
         <button id="soundToggle" class="icon-btn" title="নতুন মেসেজ সাউন্ড চালু/বন্ধ" aria-label="সাউন্ড টগল"></button>
@@ -131,7 +138,7 @@
         <table class="orders">
           <thead>
             <tr>
-              <th>পেজ</th><th>নাম</th><th>ফোন</th><th>ঠিকানা</th><th>স্ট্যাটাস</th><th>নোট</th><th>শেষ মেসেজ</th><th></th>
+              <th>পেজ</th><th>নাম</th><th>ফোন</th><th>ঠিকানা</th><th>অ্যাড সোর্স</th><th>স্ট্যাটাস</th><th>নোট</th><th>শেষ মেসেজ</th><th></th>
             </tr>
           </thead>
           <tbody id="leadRows"></tbody>
@@ -197,7 +204,130 @@
     </section>
   </div>
 
-  <!-- Quick Replies Manager Modal -->
+    <!-- AI Auto-Reply & Ad Attribution -->
+    <section id="tab-ai" class="tabpane hidden">
+      <div class="channels-page">
+        <div class="channel-section">
+          <div class="channel-section-head">
+            <div>
+              <h2>🤖 AI অটো-রিপ্লাই (Gemini &amp; OpenAI ChatGPT)</h2>
+              <p class="muted">যেকোনো সময় এক ক্লিকে পুরো সিস্টেম, নির্দিষ্ট পেজ/WhatsApp বা নির্দিষ্ট কাস্টমারের জন্য AI বন্ধ/চালু করা যাবে।</p>
+            </div>
+            <label class="switch-label">
+              <input type="checkbox" id="ai-enabled" />
+              <span class="switch-track"></span>
+              <span id="ai-enabled-text" class="switch-text">AI বন্ধ আছে</span>
+            </label>
+          </div>
+
+          <form id="aiSettingsForm" class="ai-form">
+            <div class="ai-grid-2">
+              <div class="ai-field">
+                <label>ডিফল্ট AI প্রোভাইডার</label>
+                <select id="ai-provider">
+                  <option value="gemini">Google Gemini (সুপারিশ — বাংলায় দারুণ ও সাশ্রয়ী)</option>
+                  <option value="openai">OpenAI (ChatGPT)</option>
+                </select>
+              </div>
+              <div class="ai-field">
+                <label>হিউম্যান হ্যান্ডওভার (স্টাফ রিপ্লাই দিলে AI কত মিনিট চুপ থাকবে)</label>
+                <input id="ai-handover" type="number" min="0" max="1440" value="15" />
+              </div>
+            </div>
+
+            <div class="ai-grid-2">
+              <div class="ai-provider-box">
+                <h4>✦ Google Gemini</h4>
+                <div class="ai-field">
+                  <label>Gemini API Key <small id="ai-gemini-hint" class="muted"></small></label>
+                  <input id="ai-gemini-key" type="password" placeholder="AIza… কী পেস্ট করুন" autocomplete="off" />
+                </div>
+                <div class="ai-field">
+                  <label>Gemini মডেল</label>
+                  <select id="ai-gemini-model">
+                    <option value="gemini-4-hydrogen">gemini-4-hydrogen (দ্রুত ও ব্যালান্সড)</option>
+                    <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (সবচেয়ে দ্রুত ও সাশ্রয়ী)</option>
+                    <option value="gemini-4-argon">gemini-4-argon (উন্নত রিজনিং)</option>
+                    <option value="gemini-4-neon">gemini-4-neon (হাই ইন্টেলিজেন্স)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="ai-provider-box">
+                <h4>◎ OpenAI (ChatGPT)</h4>
+                <div class="ai-field">
+                  <label>OpenAI API Key <small id="ai-openai-hint" class="muted"></small></label>
+                  <input id="ai-openai-key" type="password" placeholder="sk-… কী পেস্ট করুন" autocomplete="off" />
+                </div>
+                <div class="ai-field">
+                  <label>OpenAI মডেল</label>
+                  <select id="ai-openai-model">
+                    <option value="gpt-4o-mini">gpt-4o-mini (দ্রুত ও সাশ্রয়ী)</option>
+                    <option value="gpt-4.1-mini">gpt-4.1-mini (আধুনিক ও দ্রুত)</option>
+                    <option value="gpt-4o">gpt-4o</option>
+                    <option value="gpt-4.1">gpt-4.1</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div class="ai-grid-2">
+              <div class="ai-field">
+                <label>মেসেজ ডিবাউন্স (কাস্টমারের পরপর মেসেজ ধরতে কত সেকেন্ড অপেক্ষা করবে)</label>
+                <input id="ai-debounce" type="number" min="1" max="30" value="4" />
+              </div>
+            </div>
+
+            <div class="ai-field">
+              <label>ডিফল্ট শপ প্রম্পট ও প্রোডাক্ট তথ্য (সকল চ্যানেলের জন্য)</label>
+              <textarea id="ai-prompt" rows="5" placeholder="প্রোডাক্টের নাম, দাম, ডেলিভারি চার্জ ও উত্তর দেওয়ার নিয়ম লিখুন..."></textarea>
+            </div>
+
+            <div class="ai-form-actions">
+              <button type="submit" id="ai-save" class="btn-primary">AI সেটিংস সেভ করুন</button>
+              <span id="aiSaveStatus" class="saved-flash"></span>
+              <span id="aiFormErr" class="err"></span>
+            </div>
+          </form>
+        </div>
+
+        <!-- Per-Channel AI Controls -->
+        <div class="channel-section">
+          <div class="channel-section-head">
+            <div>
+              <h2>🎛️ চ্যানেল অনুযায়ী AI কন্ট্রোল (পেজ ও WhatsApp)</h2>
+              <p class="muted">যে ফেসবুক পেজে n8n বট আছে সেটা বন্ধ রেখে শুধু WhatsApp বা নির্দিষ্ট পেজে AI চালু রাখতে পারবেন।</p>
+            </div>
+          </div>
+          <div id="aiChannelsList" class="ai-channels-list"></div>
+        </div>
+
+        <!-- Live AI Test Sandbox + Messenger Ad Referral Bridge -->
+        <div class="ai-grid-2">
+          <div class="channel-section">
+            <h3 style="margin:0 0 8px">🧪 AI রিপ্লাই টেস্ট করুন</h3>
+            <p class="muted" style="margin:0 0 12px">কাস্টমারদের জন্য চালু করার আগে এখান থেকে Gemini বা OpenAI-এর উত্তর টেস্ট করে দেখুন।</p>
+            <div class="ai-test-row">
+              <input id="ai-test-input" type="text" placeholder="যেমন: আসসালামু আলাইকুম, ২ বক্সের দাম কত?" />
+              <button id="ai-test-btn" type="button" class="btn-primary">টেস্ট করুন</button>
+            </div>
+            <div id="ai-test-output" class="ai-test-output hidden"></div>
+          </div>
+
+          <div class="channel-section">
+            <h3 style="margin:0 0 8px">📢 Messenger অ্যাড ট্র্যাকিং (n8n Webhook ব্রিজ)</h3>
+            <p class="muted small" style="margin:0 0 10px">WhatsApp অ্যাড অটোমেটিক ধরা পড়ে। Messenger-এর ১০০% সঠিক <code>ad_id</code> ও অ্যাডের নাম পেতে আপনার n8n ওয়ার্কফ্লো থেকে নিচের URL-এ POST করুন:</p>
+            <div class="ref-box">
+              <div><strong>URL:</strong> <code id="refUrl"></code></div>
+              <div><strong>Header:</strong> <code>X-Webhook-Secret: <span id="refSecret"></span></code></div>
+              <button id="copyRefBtn" type="button" class="ghost" style="margin-top:8px">📋 URL ও সিক্রেট কপি করুন</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Quick Replies Manager Modal -->
   <div id="qrModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Quick Replies ম্যানেজার">
     <div class="modal-card">
       <div class="modal-head">

@@ -8,12 +8,15 @@ import { fileURLToPath } from 'node:url';
 import {
   getConversationsList,
   getConversation,
+  findConversationByCustomer,
   getMessages,
   getLeads,
   updateLead,
   insertMessageIfNew,
   markConversationRead,
   touchConversationOnSend,
+  setConversationAdInfo,
+  setConversationAiPaused,
   listPagesPublic,
   getPageById,
   savePage,
@@ -26,9 +29,20 @@ import {
   listQuickReplies,
   saveQuickReply,
   deleteQuickReply,
+  getAiSettingsRaw,
+  getAiSettingsPublic,
+  saveAiSettings,
+  listChannelAiConfigs,
+  saveChannelAiConfig,
 } from './db.js';
 import { sendTextMessage, sendMediaMessage, fetchConversationMessages, fetchMedia } from './graph.js';
 import { storeMessages, startPoller } from './poller.js';
+import {
+  cancelAllPendingAi,
+  cancelPendingAi,
+  markHumanReplied,
+  testAiReply,
+} from './ai.js';
 import {
   listWaAccountsWithStatus,
   connectWaAccount,
@@ -172,6 +186,90 @@ app.delete('/api/quick-replies/:id', needAuth, (req, res) => {
   res.json({ ok: true });
 });
 
+// ---- AI auto-reply settings & controls ----
+app.get('/api/ai/settings', needAuth, (req, res) => {
+  res.json({
+    settings: getAiSettingsPublic(),
+    channels: listChannelAiConfigs(),
+  });
+});
+
+app.post('/api/ai/settings', needAuth, (req, res) => {
+  try {
+    const saved = saveAiSettings(req.body || {});
+    if (!saved.enabled) cancelAllPendingAi();
+    broadcast('ai_state', { global_enabled: saved.enabled });
+    res.json({ ok: true, settings: saved });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
+app.post('/api/ai/channel', needAuth, (req, res) => {
+  try {
+    const cfg = saveChannelAiConfig(req.body || {});
+    broadcast('ai_state', { channel_id: cfg.channel_id, enabled: !!cfg.enabled });
+    res.json({ ok: true, channel: cfg });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
+app.post('/api/ai/test', needAuth, async (req, res) => {
+  try {
+    const out = await testAiReply(req.body || {});
+    res.json({ ok: true, ...out });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
+app.post('/api/conversations/:id/ai', needAuth, (req, res) => {
+  const paused = !!(req.body && req.body.paused);
+  setConversationAiPaused(req.params.id, paused);
+  if (paused) cancelPendingAi(req.params.id);
+  broadcast('ai_state', { conversation_id: req.params.id, ai_paused: paused });
+  res.json({ ok: true, ai_paused: paused });
+});
+
+// ---- Ad referral webhook bridge (for n8n / Meta Messenger Click-to-Messenger Ads) ----
+app.post('/api/webhook/referral', (req, res) => {
+  try {
+    const secret = getAiSettingsRaw().referral_secret || '';
+    const supplied = String(req.headers['x-webhook-secret'] || req.query.secret || '').trim();
+    if (!secret || supplied !== secret) {
+      return res.status(401).json({ error: 'invalid webhook secret' });
+    }
+    const body = req.body || {};
+    // Accept either direct flat JSON or raw Meta webhook entry payload
+    const entry = Array.isArray(body.entry) && body.entry[0];
+    const messaging = entry && Array.isArray(entry.messaging) && entry.messaging[0];
+    const ref = (messaging && (messaging.referral || (messaging.postback && messaging.postback.referral) || (messaging.message && messaging.message.referral))) || body.referral || {};
+    const adCtx = ref.ads_context_data || {};
+
+    const pageId = String(body.page_id || (entry && entry.id) || (messaging && messaging.recipient && messaging.recipient.id) || '').trim();
+    const psid = String(body.psid || body.customer_id || (messaging && messaging.sender && messaging.sender.id) || '').trim();
+    const convId = String(body.conversation_id || '').trim();
+    const adInfo = {
+      ad_id: body.ad_id || ref.ad_id || '',
+      ad_title: body.ad_title || adCtx.ad_title || ref.ref || '',
+      ad_photo: body.ad_photo || adCtx.photo_url || adCtx.video_url || '',
+      ad_url: body.ad_url || adCtx.post_id || '',
+      ad_source: body.ad_source || ref.source || 'ctm_webhook',
+    };
+
+    const conv = convId ? getConversation(convId) : (pageId && psid ? findConversationByCustomer(pageId, psid) : null);
+    if (conv) {
+      setConversationAdInfo(conv.id, adInfo);
+      broadcast('lead', { conversation_id: conv.id });
+      return res.json({ ok: true, matched: true, conversation_id: conv.id });
+    }
+    return res.json({ ok: true, matched: false });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
 // ---- inbox ----
 app.get('/api/conversations', needAuth, (req, res) => {
   res.json(getConversationsList(req.query.page));
@@ -216,6 +314,7 @@ app.post('/api/conversations/:id/send', needAuth, async (req, res) => {
     };
     insertMessageIfNew(msg);
     touchConversationOnSend(req.params.id, text, created_time);
+    markHumanReplied(req.params.id);
     broadcast('message', { conversation_id: req.params.id, page_id: conv.page_id, channel: conv.channel || 'messenger', messages: [msg], incoming_count: 0 });
     res.json({ ok: true, result, message: msg });
   } catch (e) {
@@ -290,6 +389,7 @@ app.post(
         created_time,
       });
       touchConversationOnSend(req.params.id, previewLabel, created_time);
+      markHumanReplied(req.params.id);
 
       const msg = {
         mid,
@@ -354,7 +454,7 @@ app.get('/api/leads.csv', needAuth, (req, res) => {
     if (w) return w.name || w.phone || id;
     return id || '';
   };
-  const cols = ['id', 'page', 'customer_name', 'phone', 'address', 'status', 'note', 'last_message_at'];
+  const cols = ['id', 'page', 'customer_name', 'phone', 'address', 'ad_title', 'ad_id', 'status', 'note', 'last_message_at'];
   const esc = (v) => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
   const lines = [cols.join(',')];
   for (const r of rows) {

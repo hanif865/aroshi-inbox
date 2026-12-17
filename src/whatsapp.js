@@ -22,9 +22,11 @@ import {
   insertMessageIfNew,
   incrementLocalUnread,
   getConversation,
+  setConversationAdInfo,
 } from './db.js';
 import { extractPhone } from './poller.js';
 import { broadcast } from './events.js';
+import { markHumanReplied, registerAiWaSender, scheduleAiReply } from './ai.js';
 
 const DB_PATH = process.env.DB_PATH || './data/inbox.db';
 const DATA_DIR = path.dirname(path.resolve(DB_PATH));
@@ -179,6 +181,26 @@ function toIsoTimestamp(rawTs) {
   return new Date(ms).toISOString();
 }
 
+function extractWaAdReply(content) {
+  if (!content) return null;
+  const ctx =
+    content.extendedTextMessage?.contextInfo ||
+    content.imageMessage?.contextInfo ||
+    content.videoMessage?.contextInfo ||
+    content.documentMessage?.contextInfo ||
+    content.audioMessage?.contextInfo;
+  const ad = ctx && ctx.externalAdReply;
+  if (!ad) return null;
+  if (!ad.title && !ad.body && !ad.sourceId && !ad.sourceUrl) return null;
+  return {
+    ad_id: ad.sourceId || '',
+    ad_title: ad.title || ad.body || 'WhatsApp Ad',
+    ad_url: ad.sourceUrl || '',
+    ad_photo: ad.thumbnailUrl || '',
+    ad_source: 'ctwa',
+  };
+}
+
 async function handleIncomingWaMessage(accountId, sock, m, { isLive = true } = {}) {
   try {
     if (!m || !m.key || !m.message) return;
@@ -272,6 +294,12 @@ async function handleIncomingWaMessage(accountId, sock, m, { isLive = true } = {
     const detectedPhone = jidPhone || (!fromPage ? extractPhone(text) : null);
     if (detectedPhone) setLeadPhoneIfEmpty(convId, detectedPhone);
 
+    // Capture Click-to-WhatsApp Ad referral info directly from Baileys message contextInfo
+    if (!fromPage) {
+      const adInfo = extractWaAdReply(content);
+      if (adInfo) setConversationAdInfo(convId, adInfo);
+    }
+
     const inserted = insertMessageIfNew({
       mid,
       conversation_id: convId,
@@ -302,6 +330,12 @@ async function handleIncomingWaMessage(accountId, sock, m, { isLive = true } = {
           }],
           incoming_count: fromPage ? 0 : 1,
         });
+        if (!fromPage) {
+          scheduleAiReply(convId);
+        } else {
+          // Reply was sent directly from the owner's phone (not AI echo, since AI already inserted its mid)
+          markHumanReplied(convId);
+        }
       }
     }
   } catch (e) {
@@ -518,6 +552,7 @@ export async function sendWaMedia(accountId, jid, { buffer, filename, mimeType, 
 }
 
 export function startWhatsApp() {
+  registerAiWaSender(sendWaText);
   const active = listActiveWaAccounts();
   for (const acc of active) {
     // Auto-connect accounts that already have saved credentials (or start QR session)

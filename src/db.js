@@ -1,5 +1,6 @@
-// SQLite storage + helpers for the Aroshi inbox (multi-page).
+// SQLite storage + helpers for the Aroshi inbox (multi-page + WhatsApp + AI + Ads).
 import Database from 'better-sqlite3';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -73,6 +74,30 @@ CREATE TABLE IF NOT EXISTS wa_accounts (
   created_at TEXT,
   updated_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS ai_settings (
+  id               INTEGER PRIMARY KEY CHECK (id = 1),
+  enabled          INTEGER DEFAULT 0,
+  provider         TEXT DEFAULT 'gemini',
+  gemini_api_key   TEXT DEFAULT '',
+  gemini_model     TEXT DEFAULT 'gemini-4-hydrogen',
+  openai_api_key   TEXT DEFAULT '',
+  openai_model     TEXT DEFAULT 'gpt-4o-mini',
+  system_prompt    TEXT DEFAULT '',
+  handover_minutes INTEGER DEFAULT 15,
+  debounce_seconds INTEGER DEFAULT 4,
+  referral_secret  TEXT DEFAULT '',
+  updated_at       TEXT
+);
+
+CREATE TABLE IF NOT EXISTS channel_ai_config (
+  channel_id    TEXT PRIMARY KEY,
+  enabled       INTEGER DEFAULT 0,
+  provider      TEXT DEFAULT '',
+  model         TEXT DEFAULT '',
+  system_prompt TEXT DEFAULT '',
+  updated_at    TEXT
+);
 `);
 
 // ---- migrate older (single-page) databases ----
@@ -86,9 +111,21 @@ ensureColumn('conversations', 'page_id', 'TEXT');
 ensureColumn('conversations', 'channel', "TEXT DEFAULT 'messenger'");
 ensureColumn('conversations', 'last_read_at', 'TEXT');
 ensureColumn('conversations', 'local_unread', 'INTEGER DEFAULT 0');
+ensureColumn('conversations', 'ai_paused', 'INTEGER DEFAULT 0');
+ensureColumn('conversations', 'ai_paused_until', 'TEXT');
+ensureColumn('conversations', 'ad_id', 'TEXT');
+ensureColumn('conversations', 'ad_title', 'TEXT');
+ensureColumn('conversations', 'ad_url', 'TEXT');
+ensureColumn('conversations', 'ad_photo', 'TEXT');
+ensureColumn('conversations', 'ad_source', 'TEXT');
 ensureColumn('messages', 'page_id', 'TEXT');
 ensureColumn('leads', 'page_id', 'TEXT');
 ensureColumn('leads', 'channel', "TEXT DEFAULT 'messenger'");
+ensureColumn('leads', 'ad_id', 'TEXT');
+ensureColumn('leads', 'ad_title', 'TEXT');
+ensureColumn('leads', 'ad_url', 'TEXT');
+ensureColumn('leads', 'ad_photo', 'TEXT');
+ensureColumn('leads', 'ad_source', 'TEXT');
 db.exec(`CREATE INDEX IF NOT EXISTS idx_conv_page ON conversations(page_id, last_message_at)`);
 db.exec(`UPDATE conversations SET channel = 'messenger' WHERE channel IS NULL OR channel = ''`);
 db.exec(`UPDATE leads SET channel = 'messenger' WHERE channel IS NULL OR channel = ''`);
@@ -193,6 +230,9 @@ export function getConversationsList(pageId) {
            c.customer_id, c.customer_name,
            c.last_message_at, c.last_message_text, c.last_from_page,
            c.last_read_at, c.updated_at,
+           COALESCE(c.ai_paused, 0) AS ai_paused,
+           c.ai_paused_until,
+           c.ad_id, c.ad_title, c.ad_url, c.ad_photo, c.ad_source,
            CASE
              WHEN COALESCE(c.local_unread, 0) > 0 THEN c.local_unread
              WHEN COALESCE(c.unread, 0) > 0 AND (c.last_read_at IS NULL OR c.last_message_at > c.last_read_at) THEN c.unread
@@ -216,6 +256,55 @@ export function getConversationsList(pageId) {
 const _getConv = db.prepare(`SELECT * FROM conversations WHERE id = ?`);
 export function getConversation(id) {
   return _getConv.get(id);
+}
+
+const _findConvByCust = db.prepare(`SELECT * FROM conversations WHERE page_id = ? AND customer_id = ? ORDER BY last_message_at DESC LIMIT 1`);
+export function findConversationByCustomer(pageId, customerId) {
+  return _findConvByCust.get(String(pageId || ''), String(customerId || ''));
+}
+
+export function setConversationAdInfo(convId, ad = {}) {
+  const adId = ad.ad_id ? String(ad.ad_id).trim() : '';
+  const adTitle = ad.ad_title ? String(ad.ad_title).trim() : '';
+  const adUrl = ad.ad_url ? String(ad.ad_url).trim() : '';
+  const adPhoto = ad.ad_photo ? String(ad.ad_photo).trim() : '';
+  const adSource = ad.ad_source ? String(ad.ad_source).trim() : '';
+  if (!adId && !adTitle && !adUrl) return;
+  const now = new Date().toISOString();
+  db.prepare(`
+    UPDATE conversations
+    SET ad_id     = CASE WHEN ? <> '' THEN ? ELSE ad_id END,
+        ad_title  = CASE WHEN ? <> '' THEN ? ELSE ad_title END,
+        ad_url    = CASE WHEN ? <> '' THEN ? ELSE ad_url END,
+        ad_photo  = CASE WHEN ? <> '' THEN ? ELSE ad_photo END,
+        ad_source = CASE WHEN ? <> '' THEN ? ELSE ad_source END,
+        updated_at = ?
+    WHERE id = ?
+  `).run(adId, adId, adTitle, adTitle, adUrl, adUrl, adPhoto, adPhoto, adSource, adSource, now, convId);
+  db.prepare(`
+    UPDATE leads
+    SET ad_id     = CASE WHEN ? <> '' THEN ? ELSE ad_id END,
+        ad_title  = CASE WHEN ? <> '' THEN ? ELSE ad_title END,
+        ad_url    = CASE WHEN ? <> '' THEN ? ELSE ad_url END,
+        ad_photo  = CASE WHEN ? <> '' THEN ? ELSE ad_photo END,
+        ad_source = CASE WHEN ? <> '' THEN ? ELSE ad_source END,
+        updated_at = ?
+    WHERE conversation_id = ?
+  `).run(adId, adId, adTitle, adTitle, adUrl, adUrl, adPhoto, adPhoto, adSource, adSource, now, convId);
+}
+
+export function setConversationAiPaused(convId, paused) {
+  const now = new Date().toISOString();
+  if (paused) {
+    db.prepare(`UPDATE conversations SET ai_paused = 1, updated_at = ? WHERE id = ?`).run(now, convId);
+  } else {
+    db.prepare(`UPDATE conversations SET ai_paused = 0, ai_paused_until = NULL, updated_at = ? WHERE id = ?`).run(now, convId);
+  }
+}
+
+export function pauseConversationAiUntil(convId, untilIso) {
+  db.prepare(`UPDATE conversations SET ai_paused_until = ?, updated_at = ? WHERE id = ?`)
+    .run(untilIso || null, new Date().toISOString(), convId);
 }
 
 // ---- messages ----
@@ -446,6 +535,117 @@ export function setWaAccountPhone(id, phone) {
 }
 export function deleteWaAccount(id) {
   db.prepare(`DELETE FROM wa_accounts WHERE id = ?`).run(String(id));
+}
+
+// ---- AI settings & per-channel AI config ----
+const DEFAULT_AI_PROMPT = `তুমি Aroshi Shop-এর একজন ভদ্র, আন্তরিক ও দক্ষ কাস্টমার কেয়ার অ্যাসিস্ট্যান্ট।
+- সহজ, স্বাভাবিক ও সংক্ষিপ্ত বাংলায় উত্তর দাও (২–৪ লাইনের মধ্যে)।
+- কাস্টমার অর্ডার করতে চাইলে তার পুরো নাম, মোবাইল নম্বর ও সম্পূর্ণ ঠিকানা বিনয়ের সাথে চাও।
+- কোনো তথ্য নিশ্চিত না জানলে বানিয়ে বলবে না; জানাবে যে আমাদের প্রতিনিধি একটু পরেই বিস্তারিত জানিয়ে দেবে।`;
+
+function ensureAiSettingsRow() {
+  const row = db.prepare(`SELECT * FROM ai_settings WHERE id = 1`).get();
+  if (!row) {
+    const now = new Date().toISOString();
+    const secret = process.env.REFERRAL_SECRET || crypto.randomBytes(16).toString('hex');
+    db.prepare(`
+      INSERT INTO ai_settings (id, enabled, provider, gemini_api_key, gemini_model, openai_api_key, openai_model, system_prompt, handover_minutes, debounce_seconds, referral_secret, updated_at)
+      VALUES (1, 0, 'gemini', ?, 'gemini-4-hydrogen', ?, 'gpt-4o-mini', ?, 15, 4, ?, ?)
+    `).run(
+      process.env.GEMINI_API_KEY || '',
+      process.env.OPENAI_API_KEY || '',
+      DEFAULT_AI_PROMPT,
+      secret,
+      now
+    );
+  } else if (!row.referral_secret) {
+    const secret = process.env.REFERRAL_SECRET || crypto.randomBytes(16).toString('hex');
+    db.prepare(`UPDATE ai_settings SET referral_secret = ? WHERE id = 1`).run(secret);
+  }
+}
+ensureAiSettingsRow();
+
+export function getAiSettingsRaw() {
+  ensureAiSettingsRow();
+  return db.prepare(`SELECT * FROM ai_settings WHERE id = 1`).get();
+}
+
+export function getAiSettingsPublic() {
+  const s = getAiSettingsRaw();
+  return {
+    enabled: !!s.enabled,
+    provider: s.provider || 'gemini',
+    has_gemini_key: !!s.gemini_api_key,
+    gemini_key_hint: maskToken(s.gemini_api_key),
+    gemini_model: s.gemini_model || 'gemini-4-hydrogen',
+    has_openai_key: !!s.openai_api_key,
+    openai_key_hint: maskToken(s.openai_api_key),
+    openai_model: s.openai_model || 'gpt-4o-mini',
+    system_prompt: s.system_prompt || '',
+    handover_minutes: Number(s.handover_minutes ?? 15),
+    debounce_seconds: Number(s.debounce_seconds ?? 4),
+    referral_secret: s.referral_secret || '',
+  };
+}
+
+export function saveAiSettings(fields = {}) {
+  const cur = getAiSettingsRaw();
+  const enabled = fields.enabled !== undefined ? (fields.enabled ? 1 : 0) : cur.enabled;
+  const provider = fields.provider === 'openai' ? 'openai' : (fields.provider === 'gemini' ? 'gemini' : cur.provider);
+  const geminiKey = fields.gemini_api_key && String(fields.gemini_api_key).trim()
+    ? String(fields.gemini_api_key).trim()
+    : (fields.clear_gemini_key ? '' : cur.gemini_api_key);
+  const openaiKey = fields.openai_api_key && String(fields.openai_api_key).trim()
+    ? String(fields.openai_api_key).trim()
+    : (fields.clear_openai_key ? '' : cur.openai_api_key);
+  const geminiModel = fields.gemini_model !== undefined ? String(fields.gemini_model).trim() || 'gemini-4-hydrogen' : cur.gemini_model;
+  const openaiModel = fields.openai_model !== undefined ? String(fields.openai_model).trim() || 'gpt-4o-mini' : cur.openai_model;
+  const systemPrompt = fields.system_prompt !== undefined ? String(fields.system_prompt) : cur.system_prompt;
+  const handoverMinutes = fields.handover_minutes !== undefined ? Math.max(0, Math.min(1440, Number(fields.handover_minutes) || 0)) : cur.handover_minutes;
+  const debounceSeconds = fields.debounce_seconds !== undefined ? Math.max(1, Math.min(30, Number(fields.debounce_seconds) || 4)) : cur.debounce_seconds;
+
+  db.prepare(`
+    UPDATE ai_settings
+    SET enabled = ?, provider = ?, gemini_api_key = ?, gemini_model = ?,
+        openai_api_key = ?, openai_model = ?, system_prompt = ?,
+        handover_minutes = ?, debounce_seconds = ?, updated_at = ?
+    WHERE id = 1
+  `).run(
+    enabled, provider, geminiKey, geminiModel,
+    openaiKey, openaiModel, systemPrompt,
+    handoverMinutes, debounceSeconds, new Date().toISOString()
+  );
+  return getAiSettingsPublic();
+}
+
+export function listChannelAiConfigs() {
+  return db.prepare(`SELECT * FROM channel_ai_config`).all();
+}
+
+export function getChannelAiConfig(channelId) {
+  return db.prepare(`SELECT * FROM channel_ai_config WHERE channel_id = ?`).get(String(channelId || ''));
+}
+
+export function saveChannelAiConfig({ channel_id, enabled, provider, model, system_prompt }) {
+  const cid = String(channel_id || '').trim();
+  if (!cid) throw new Error('channel_id দরকার');
+  const cur = getChannelAiConfig(cid);
+  const en = enabled !== undefined ? (enabled ? 1 : 0) : (cur ? cur.enabled : 0);
+  const pr = provider !== undefined ? String(provider || '').trim() : (cur ? cur.provider : '');
+  const md = model !== undefined ? String(model || '').trim() : (cur ? cur.model : '');
+  const sp = system_prompt !== undefined ? String(system_prompt || '') : (cur ? cur.system_prompt : '');
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO channel_ai_config (channel_id, enabled, provider, model, system_prompt, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(channel_id) DO UPDATE SET
+      enabled = excluded.enabled,
+      provider = excluded.provider,
+      model = excluded.model,
+      system_prompt = excluded.system_prompt,
+      updated_at = excluded.updated_at
+  `).run(cid, en, pr, md, sp, now);
+  return getChannelAiConfig(cid);
 }
 
 export default db;

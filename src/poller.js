@@ -1,6 +1,7 @@
 // Periodically pulls new messages from every configured page and stores them.
 import { fetchConversations } from './graph.js';
 import { broadcast } from './events.js';
+import { scheduleAiReply } from './ai.js';
 import {
   listPages,
   getConversation,
@@ -10,6 +11,7 @@ import {
   insertMessageIfNew,
   upsertLead,
   setLeadPhoneIfEmpty,
+  setConversationAdInfo,
 } from './db.js';
 
 const INTERVAL = (Number(process.env.POLL_INTERVAL_SECONDS) || 12) * 1000;
@@ -73,6 +75,16 @@ export function storeMessages(pageId, convId, msgs, opts = {}) {
     if (inserted && !fromPage) {
       const phone = extractPhone(m.message || '');
       if (phone) setLeadPhoneIfEmpty(convId, phone);
+      // Detect shared ad post / product card from Messenger polling if present
+      const share = m.shares && Array.isArray(m.shares.data) && m.shares.data[0];
+      if (share && (share.name || share.link || share.id)) {
+        setConversationAdInfo(convId, {
+          ad_id: share.id || '',
+          ad_title: share.name || share.description || 'Facebook Ad / Post',
+          ad_url: share.link || '',
+          ad_source: 'fb_share',
+        });
+      }
       if (trackUnread) {
         if (isNewConv) {
           newIncoming++;
@@ -92,6 +104,9 @@ export function storeMessages(pageId, convId, msgs, opts = {}) {
       messages: insertedMsgs,
       incoming_count: newIncoming,
     });
+    if (newIncoming > 0) {
+      scheduleAiReply(convId);
+    }
   }
   return newIncoming;
 }

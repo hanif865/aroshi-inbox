@@ -67,6 +67,9 @@ const state = {
   qrSelectedIdx: 0,
   pendingFile: null,
   pendingPreviewUrl: null,
+  // AI auto-reply state
+  aiSettings: null,
+  aiChannelMap: {},
 };
 
 function avatarWithChannel(name, channel, size) {
@@ -228,7 +231,7 @@ function showLogin() {
 async function showApp() {
   $('#login').classList.add('hidden');
   $('#app').classList.remove('hidden');
-  await Promise.all([loadPages(), loadQuickReplies()]);
+  await Promise.all([loadPages(), loadQuickReplies(), loadAiSettings()]);
   startInbox();
   connectSSE();
   clearInterval(state.windowTimer);
@@ -317,6 +320,12 @@ function connectSSE() {
       else state.waAccounts.push(data);
       if (state.activeTab === 'pages') renderWaAccounts();
       if (data.status === 'connected') loadPages();
+    });
+
+    es.addEventListener('ai_state', () => {
+      loadAiSettings().then(() => {
+        loadConversations();
+      });
     });
   } catch {
     setLiveStatus(false);
@@ -673,8 +682,10 @@ function switchTab(tab) {
   $('#tab-inbox').classList.toggle('hidden', tab !== 'inbox');
   $('#tab-orders').classList.toggle('hidden', tab !== 'orders');
   $('#tab-pages').classList.toggle('hidden', tab !== 'pages');
+  $('#tab-ai').classList.toggle('hidden', tab !== 'ai');
   if (tab === 'orders') loadLeads();
   if (tab === 'pages') { loadWaAccounts(); loadPagesAdmin(); }
+  if (tab === 'ai') { loadPages().then(() => loadAiSettings(true)); }
 }
 
 document.querySelectorAll('.tab').forEach((btn) => {
@@ -709,6 +720,260 @@ document.addEventListener('click', (e) => {
   const btn = $('#qrToggleBtn');
   if (pop && !pop.contains(e.target) && btn && !btn.contains(e.target) && e.target !== $('#replyInput')) {
     closeQrPopup();
+  }
+});
+
+// ---------- AI auto-reply settings & controls ----------
+function updateMasterAiPill() {
+  const btn = $('#aiMasterToggle');
+  if (!btn || !state.aiSettings) return;
+  const on = !!state.aiSettings.enabled;
+  btn.classList.remove('hidden');
+  btn.classList.toggle('on', on);
+  btn.textContent = on ? '🤖 AI চালু' : '🤖 AI বন্ধ';
+  btn.title = on ? 'AI অটো-রিপ্লাই চালু আছে (বন্ধ করতে ক্লিক করুন)' : 'AI অটো-রিপ্লাই বন্ধ আছে (চালু করতে ক্লিক করুন)';
+}
+
+$('#aiMasterToggle').addEventListener('click', async () => {
+  if (!state.aiSettings) return;
+  const next = !state.aiSettings.enabled;
+  const btn = $('#aiMasterToggle');
+  btn.disabled = true;
+  try {
+    const res = await api('/api/ai/settings', {
+      method: 'POST',
+      body: JSON.stringify({ enabled: next }),
+    });
+    if (res.ok) {
+      const d = await res.json();
+      state.aiSettings = d.settings;
+      updateMasterAiPill();
+      if (state.activeTab === 'ai') populateAiForm();
+      if (state.activeConv) {
+        const active = state.conversations.find((c) => c.id === state.activeConv);
+        if (active) updateThreadHeader(active);
+      }
+    }
+  } finally { btn.disabled = false; }
+});
+
+async function loadAiSettings(fillForm = false) {
+  try {
+    const res = await api('/api/ai/settings');
+    const data = await res.json();
+    state.aiSettings = data.settings || null;
+    state.aiChannelMap = {};
+    for (const c of (data.channels || [])) state.aiChannelMap[c.channel_id] = c;
+    updateMasterAiPill();
+    if (fillForm || state.activeTab === 'ai') {
+      populateAiForm();
+      renderAiChannelsList();
+    }
+    if (state.activeConv) {
+      const active = state.conversations.find((c) => c.id === state.activeConv);
+      if (active) updateThreadHeader(active);
+    }
+  } catch {}
+}
+
+function populateAiForm() {
+  const s = state.aiSettings;
+  if (!s) return;
+  $('#ai-enabled').checked = !!s.enabled;
+  $('#ai-enabled-text').textContent = s.enabled ? 'AI চালু আছে' : 'AI বন্ধ আছে';
+  $('#ai-provider').value = s.provider || 'gemini';
+  $('#ai-gemini-model').value = s.gemini_model || 'gemini-4-hydrogen';
+  $('#ai-openai-model').value = s.openai_model || 'gpt-4o-mini';
+  $('#ai-gemini-key').value = '';
+  $('#ai-gemini-key').placeholder = s.has_gemini_key ? 'কী সেভ আছে — বদলাতে নতুন কী দিন' : 'AIza… কী পেস্ট করুন';
+  $('#ai-gemini-hint').textContent = s.has_gemini_key ? `(বর্তমান: ${s.gemini_key_hint})` : '(সেট করা নেই)';
+  $('#ai-openai-key').value = '';
+  $('#ai-openai-key').placeholder = s.has_openai_key ? 'কী সেভ আছে — বদলাতে নতুন কী দিন' : 'sk-… কী পেস্ট করুন';
+  $('#ai-openai-hint').textContent = s.has_openai_key ? `(বর্তমান: ${s.openai_key_hint})` : '(সেট করা নেই)';
+  $('#ai-handover').value = String(s.handover_minutes ?? 15);
+  $('#ai-debounce').value = String(s.debounce_seconds ?? 4);
+  $('#ai-prompt').value = s.system_prompt || '';
+
+  const refUrl = `${location.origin}/api/webhook/referral`;
+  $('#refUrl').textContent = refUrl;
+  $('#refSecret').textContent = s.referral_secret || '';
+}
+
+$('#ai-enabled').addEventListener('change', async () => {
+  const checked = $('#ai-enabled').checked;
+  $('#ai-enabled-text').textContent = checked ? 'AI চালু আছে' : 'AI বন্ধ আছে';
+  try {
+    const res = await api('/api/ai/settings', {
+      method: 'POST',
+      body: JSON.stringify({ enabled: checked }),
+    });
+    if (res.ok) {
+      const d = await res.json();
+      state.aiSettings = d.settings;
+      updateMasterAiPill();
+    }
+  } catch {}
+});
+
+$('#aiSettingsForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('#aiFormErr').textContent = '';
+  $('#aiSaveStatus').textContent = '';
+  const btn = $('#ai-save');
+  btn.disabled = true;
+  try {
+    const res = await api('/api/ai/settings', {
+      method: 'POST',
+      body: JSON.stringify({
+        enabled: $('#ai-enabled').checked,
+        provider: $('#ai-provider').value,
+        gemini_api_key: $('#ai-gemini-key').value.trim(),
+        gemini_model: $('#ai-gemini-model').value,
+        openai_api_key: $('#ai-openai-key').value.trim(),
+        openai_model: $('#ai-openai-model').value,
+        handover_minutes: Number($('#ai-handover').value),
+        debounce_seconds: Number($('#ai-debounce').value),
+        system_prompt: $('#ai-prompt').value,
+      }),
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      $('#aiFormErr').textContent = d.error || 'সেভ করা যায়নি';
+      return;
+    }
+    state.aiSettings = d.settings;
+    populateAiForm();
+    updateMasterAiPill();
+    $('#aiSaveStatus').textContent = '✔ সেভ হয়েছে';
+    setTimeout(() => { $('#aiSaveStatus').textContent = ''; }, 2200);
+  } finally { btn.disabled = false; }
+});
+
+function renderAiChannelsList() {
+  const box = $('#aiChannelsList');
+  if (!box) return;
+  box.innerHTML = '';
+  if (!state.pages.length) {
+    box.appendChild(el('div', 'wa-empty', 'এখনো কোনো Facebook পেজ বা WhatsApp নম্বর যুক্ত করা হয়নি। আগে ⚙️ চ্যানেল ট্যাব থেকে যোগ করুন।'));
+    return;
+  }
+  for (const ch of state.pages) {
+    const cfg = state.aiChannelMap[ch.id] || { channel_id: ch.id, enabled: 0, provider: '', system_prompt: '' };
+    const card = el('div', 'ai-ch-card');
+
+    const top = el('div', 'ai-ch-top');
+    const nameWrap = el('div', 'ai-ch-name');
+    const isWa = ch.channel === 'whatsapp';
+    nameWrap.appendChild(el('span', isWa ? 'pill wa' : 'pill page', isWa ? 'WhatsApp' : 'Messenger'));
+    nameWrap.appendChild(el('span', null, ch.name));
+    top.appendChild(nameWrap);
+
+    const swLbl = el('label', 'switch-label');
+    const swIn = el('input');
+    swIn.type = 'checkbox';
+    swIn.checked = !!cfg.enabled;
+    const swTxt = el('span', 'switch-text', cfg.enabled ? 'চালু' : 'বন্ধ');
+    swLbl.appendChild(swIn);
+    swLbl.appendChild(el('span', 'switch-track'));
+    swLbl.appendChild(swTxt);
+    top.appendChild(swLbl);
+    card.appendChild(top);
+
+    const controls = el('div', 'ai-ch-controls');
+    const provField = el('div', 'ai-field');
+    provField.appendChild(el('label', null, 'প্রোভাইডার'));
+    const provSel = el('select');
+    for (const [val, lbl] of [['', 'ডিফল্ট প্রোভাইডার'], ['gemini', 'Gemini'], ['openai', 'OpenAI (ChatGPT)']]) {
+      const o = el('option', null, lbl); o.value = val;
+      if ((cfg.provider || '') === val) o.selected = true;
+      provSel.appendChild(o);
+    }
+    provField.appendChild(provSel);
+
+    const prField = el('div', 'ai-field');
+    prField.appendChild(el('label', null, 'আলাদা প্রম্পট (ঐচ্ছিক — ফাঁকা রাখলে ডিফল্ট ব্যবহার হবে)'));
+    const prIn = el('input');
+    prIn.type = 'text';
+    prIn.value = cfg.system_prompt || '';
+    prIn.placeholder = 'এই পেজ/নম্বরের আলাদা প্রোডাক্ট বা দাম...';
+    prField.appendChild(prIn);
+
+    const saveBtn = el('button', 'ghost', 'সেভ');
+    saveBtn.type = 'button';
+
+    const persistChannel = async () => {
+      saveBtn.disabled = true;
+      try {
+        const res = await api('/api/ai/channel', {
+          method: 'POST',
+          body: JSON.stringify({
+            channel_id: ch.id,
+            enabled: swIn.checked,
+            provider: provSel.value,
+            system_prompt: prIn.value.trim(),
+          }),
+        });
+        if (res.ok) {
+          const d = await res.json();
+          state.aiChannelMap[ch.id] = d.channel;
+          swTxt.textContent = swIn.checked ? 'চালু' : 'বন্ধ';
+          saveBtn.textContent = '✔ সেভড';
+          setTimeout(() => { saveBtn.textContent = 'সেভ'; }, 1500);
+        }
+      } finally { saveBtn.disabled = false; }
+    };
+
+    swIn.addEventListener('change', () => {
+      swTxt.textContent = swIn.checked ? 'চালু' : 'বন্ধ';
+      persistChannel();
+    });
+    saveBtn.addEventListener('click', persistChannel);
+
+    controls.appendChild(provField);
+    controls.appendChild(prField);
+    controls.appendChild(saveBtn);
+    card.appendChild(controls);
+    box.appendChild(card);
+  }
+}
+
+$('#ai-test-btn').addEventListener('click', async () => {
+  const input = $('#ai-test-input');
+  const out = $('#ai-test-output');
+  const btn = $('#ai-test-btn');
+  const msg = input.value.trim() || 'আসসালামু আলাইকুম, দাম কত?';
+  btn.disabled = true;
+  out.classList.remove('hidden');
+  out.textContent = 'AI উত্তর তৈরি করছে...';
+  try {
+    const res = await api('/api/ai/test', {
+      method: 'POST',
+      body: JSON.stringify({
+        message: msg,
+        provider: $('#ai-provider').value,
+        model: $('#ai-provider').value === 'openai' ? $('#ai-openai-model').value : $('#ai-gemini-model').value,
+        system_prompt: $('#ai-prompt').value,
+      }),
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      out.textContent = '❌ ' + (d.error || 'টেস্ট ব্যর্থ');
+      return;
+    }
+    out.textContent = `🤖 (${d.provider} / ${d.model}):\n${d.reply}`;
+  } finally { btn.disabled = false; }
+});
+
+$('#copyRefBtn').addEventListener('click', () => {
+  const url = $('#refUrl').textContent;
+  const sec = $('#refSecret').textContent;
+  const snippet = `URL: ${url}\nHeader: X-Webhook-Secret: ${sec}`;
+  if (navigator.clipboard) {
+    navigator.clipboard.writeText(snippet).then(() => {
+      const b = $('#copyRefBtn');
+      b.textContent = '✓ কপি হয়েছে!';
+      setTimeout(() => { b.textContent = '📋 URL ও সিক্রেট কপি করুন'; }, 1800);
+    }).catch(() => {});
   }
 });
 
@@ -1052,7 +1317,7 @@ function renderConvList() {
     state.activeConv,
     state.pageFilter,
     state.pages.length,
-    items.map((c) => [c.id, c.customer_name, c.last_message_at, c.last_message_text, c.last_from_page, c.unread, c.lead_phone, c.lead_status]),
+    items.map((c) => [c.id, c.channel, c.customer_name, c.last_message_at, c.last_message_text, c.last_from_page, c.unread, c.lead_phone, c.lead_status, c.ad_title, c.ai_paused]),
   ]);
   if (sig === state.lastConvSig) return;
   state.lastConvSig = sig;
@@ -1108,6 +1373,9 @@ function renderConvList() {
       }
       if (c.lead_phone) {
         badges.appendChild(el('span', 'pill phone', '📞 ' + c.lead_phone));
+      }
+      if (c.ad_title || c.ad_id) {
+        badges.appendChild(el('span', 'pill ad', '📢 ' + (c.ad_title || ('Ad #' + c.ad_id))));
       }
       if (c.lead_status && c.lead_status !== 'new') {
         badges.appendChild(el('span', 'pill status ' + c.lead_status, STATUS_LABELS[c.lead_status] || c.lead_status));
@@ -1230,6 +1498,31 @@ function buildThreadShell(conv) {
   head.appendChild(el('div', 'spacer'));
 
   const actions = el('div', 'head-actions');
+
+  const chatAiBtn = el('button', 'chat-ai-btn');
+  chatAiBtn.type = 'button';
+  chatAiBtn.id = 'chatAiBtn';
+  chatAiBtn.addEventListener('click', async () => {
+    const id = state.activeConv;
+    if (!id) return;
+    const c = state.conversations.find((x) => x.id === id);
+    if (!c) return;
+    const currentlyPaused = !!c.ai_paused || (c.ai_paused_until && new Date(c.ai_paused_until).getTime() > Date.now());
+    const nextPaused = !currentlyPaused;
+    chatAiBtn.disabled = true;
+    try {
+      const res = await api('/api/conversations/' + encodeURIComponent(id) + '/ai', {
+        method: 'POST',
+        body: JSON.stringify({ paused: nextPaused }),
+      });
+      if (res.ok) {
+        c.ai_paused = nextPaused ? 1 : 0;
+        if (!nextPaused) c.ai_paused_until = null;
+        updateThreadHeader(c);
+      }
+    } finally { chatAiBtn.disabled = false; }
+  });
+
   const bf = el('button', 'ghost');
   bf.type = 'button';
   bf.id = 'backfillBtn';
@@ -1253,10 +1546,16 @@ function buildThreadShell(conv) {
   infoBtn.classList.toggle('active', state.drawerOpen);
   infoBtn.addEventListener('click', () => toggleInfoDrawer());
 
+  actions.appendChild(chatAiBtn);
   actions.appendChild(bf);
   actions.appendChild(infoBtn);
   head.appendChild(actions);
   thread.appendChild(head);
+
+  // Ad referral attribution banner (shown automatically when customer clicked a Facebook/WhatsApp Ad)
+  const adBanner = el('div', 'ad-banner hidden');
+  adBanner.id = 'adBanner';
+  thread.appendChild(adBanner);
 
   // Messages wrapper + scroll container + floating jump-to-bottom button
   const wrap = el('div', 'msgs-wrap');
@@ -1577,6 +1876,66 @@ function updateThreadHeader(conv) {
   const bfBtn = $('#backfillBtn');
   if (bfBtn) {
     bfBtn.classList.toggle('hidden', isWa);
+  }
+
+  // Update per-conversation AI toggle button
+  const chatAiBtn = $('#chatAiBtn');
+  if (chatAiBtn) {
+    const globalOn = !!(state.aiSettings && state.aiSettings.enabled);
+    const chOn = !!(state.aiChannelMap[conv.page_id] && state.aiChannelMap[conv.page_id].enabled);
+    const handoverLeftMs = conv.ai_paused_until ? new Date(conv.ai_paused_until).getTime() - Date.now() : 0;
+    const isPaused = !!conv.ai_paused;
+    const inHandover = !isPaused && handoverLeftMs > 0;
+
+    chatAiBtn.classList.remove('active', 'paused');
+    if (isPaused) {
+      chatAiBtn.classList.add('paused');
+      chatAiBtn.textContent = '⏸ AI বন্ধ';
+      chatAiBtn.title = 'এই চ্যাটে AI বন্ধ করা আছে (চালু করতে ক্লিক করুন)';
+    } else if (inHandover) {
+      const minsLeft = Math.max(1, Math.ceil(handoverLeftMs / 60000));
+      chatAiBtn.classList.add('paused');
+      chatAiBtn.textContent = `⏸ AI (${toBnDigits(minsLeft)} মিঃ)`;
+      chatAiBtn.title = 'স্টাফ রিপ্লাই দেওয়ায় AI সাময়িক চুপ আছে (এখনই চালু করতে ক্লিক করুন)';
+    } else if (globalOn && chOn) {
+      chatAiBtn.classList.add('active');
+      chatAiBtn.textContent = '🤖 AI চালু';
+      chatAiBtn.title = 'এই চ্যাটে AI অটো-রিপ্লাই চালু আছে (বন্ধ করতে ক্লিক করুন)';
+    } else {
+      chatAiBtn.textContent = '🤖 AI নিষ্ক্রিয়';
+      chatAiBtn.title = 'এই চ্যানেল বা গ্লোবাল AI সেটিংস বন্ধ আছে (AI বট ট্যাব থেকে চালু করুন)';
+    }
+  }
+
+  // Update Ad Attribution Banner
+  const adBanner = $('#adBanner');
+  if (adBanner) {
+    if (conv.ad_title || conv.ad_id || conv.ad_url) {
+      adBanner.innerHTML = '';
+      if (conv.ad_photo) {
+        const img = el('img');
+        img.src = mediaUrl(conv.ad_photo);
+        img.alt = 'অ্যাড';
+        adBanner.appendChild(img);
+      }
+      const info = el('div', 'ad-banner-info');
+      info.appendChild(el('div', 'ad-banner-title', '📢 অ্যাড থেকে নক করেছে: ' + (conv.ad_title || 'Facebook/WhatsApp Ad')));
+      const metaParts = [];
+      if (conv.ad_id) metaParts.push('Ad ID: ' + conv.ad_id);
+      if (conv.ad_source) metaParts.push(conv.ad_source === 'ctwa' ? 'Click-to-WhatsApp Ad' : conv.ad_source === 'ctm_webhook' ? 'Click-to-Messenger Ad' : 'Ad / Post Share');
+      if (metaParts.length) info.appendChild(el('div', 'ad-banner-meta', metaParts.join(' • ')));
+      adBanner.appendChild(info);
+      if (conv.ad_url && /^https?:\/\//i.test(conv.ad_url)) {
+        const a = el('a', null, 'অ্যাড দেখুন ↗');
+        a.href = conv.ad_url;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        adBanner.appendChild(a);
+      }
+      adBanner.classList.remove('hidden');
+    } else {
+      adBanner.classList.add('hidden');
+    }
   }
 
   meta.appendChild(sub);
@@ -2068,6 +2427,12 @@ function leadRow(r) {
   const tdName = el('td'); tdName.appendChild(name);
   const tdPhone = el('td'); tdPhone.appendChild(phone);
   const tdAddr = el('td'); tdAddr.appendChild(addr);
+  const tdAd = el('td');
+  if (r.ad_title || r.ad_id) {
+    tdAd.appendChild(el('span', 'pill ad', '📢 ' + (r.ad_title || ('Ad #' + r.ad_id))));
+  } else {
+    tdAd.appendChild(el('span', 'muted', '—'));
+  }
   const tdStatus = el('td'); tdStatus.appendChild(sel);
   const tdNote = el('td'); tdNote.appendChild(note);
   const tdLast = el('td'); tdLast.appendChild(el('span', 'muted', fmtListTime(r.last_message_at)));
@@ -2092,7 +2457,7 @@ function leadRow(r) {
     } finally { btn.disabled = false; }
   });
   tdSave.appendChild(btn); tdSave.appendChild(flash);
-  tr.append(tdPage, tdName, tdPhone, tdAddr, tdStatus, tdNote, tdLast, tdSave);
+  tr.append(tdPage, tdName, tdPhone, tdAddr, tdAd, tdStatus, tdNote, tdLast, tdSave);
   return tr;
 }
 

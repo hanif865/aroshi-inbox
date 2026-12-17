@@ -4,7 +4,7 @@ import { GRAPH_VERSION } from './config.js';
 const V = GRAPH_VERSION;
 const BASE = 'https://graph.facebook.com';
 const MSG_FIELDS =
-  'id,message,from,created_time,attachments{mime_type,name,file_url,image_data,video_data}';
+  'id,message,from,created_time,attachments{mime_type,name,file_url,image_data,video_data},shares{id,link,name,description}';
 
 async function graphGet(url) {
   const res = await fetch(url);
