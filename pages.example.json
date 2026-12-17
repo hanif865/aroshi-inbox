@@ -1,0 +1,17 @@
+[
+  {
+    "id": "1245781858628202",
+    "name": "Aroshi Shop",
+    "token": "PAGE_1_ACCESS_TOKEN_HERE"
+  },
+  {
+    "id": "100000000000002",
+    "name": "দ্বিতীয় পেজ",
+    "token": "PAGE_2_ACCESS_TOKEN_HERE"
+  },
+  {
+    "id": "100000000000003",
+    "name": "তৃতীয় পেজ",
+    "token": "PAGE_3_ACCESS_TOKEN_HERE"
+  }
+]

@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Aroshi Shop — ইনবক্স</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- Login -->
+  <div id="login" class="login-screen hidden">
+    <form id="loginForm" class="login-card">
+      <h1>Aroshi ইনবক্স</h1>
+      <p>ড্যাশবোর্ডে ঢুকতে পাসওয়ার্ড দিন</p>
+      <input type="password" id="pw" placeholder="পাসওয়ার্ড" autocomplete="current-password" />
+      <button type="submit">লগইন</button>
+      <div id="loginErr" class="err"></div>
+    </form>
+  </div>
+
+  <!-- App -->
+  <div id="app" class="hidden">
+    <header class="topbar">
+      <div class="brand">📨 ইনবক্স</div>
+      <select id="pageFilter" class="page-filter" title="পেজ বেছে নিন"></select>
+      <nav class="tabs">
+        <button data-tab="inbox" class="tab active">💬 ইনবক্স</button>
+        <button data-tab="orders" class="tab">📋 অর্ডার/লিড</button>
+        <button data-tab="pages" class="tab">⚙️ পেজ</button>
+      </nav>
+      <button id="logout" class="ghost">লগআউট</button>
+    </header>
+
+    <!-- Inbox -->
+    <section id="tab-inbox" class="tabpane">
+      <div class="inbox">
+        <aside class="conv-list" id="convList"></aside>
+        <main class="thread" id="thread">
+          <div class="thread-empty">বাঁ পাশ থেকে একটা কথোপকথন বেছে নিন</div>
+        </main>
+      </div>
+    </section>
+
+    <!-- Orders -->
+    <section id="tab-orders" class="tabpane hidden">
+      <div class="orders-toolbar">
+        <select id="statusFilter">
+          <option value="all">সব</option>
+          <option value="has_phone">যাদের ফোন নম্বর আছে</option>
+          <option value="new">নতুন</option>
+          <option value="contacted">কল করা হয়েছে</option>
+          <option value="confirmed">কনফার্মড</option>
+          <option value="done">সম্পন্ন</option>
+          <option value="cancelled">বাতিল</option>
+        </select>
+        <button id="refreshLeads" class="ghost">↻ রিফ্রেশ</button>
+        <a id="exportCsv" class="ghost" href="/api/leads.csv">⬇ CSV ডাউনলোড</a>
+        <span id="leadCount" class="muted"></span>
+      </div>
+      <div class="orders-wrap">
+        <table class="orders">
+          <thead>
+            <tr>
+              <th>পেজ</th><th>নাম</th><th>ফোন</th><th>ঠিকানা</th><th>স্ট্যাটাস</th><th>নোট</th><th>শেষ মেসেজ</th><th></th>
+            </tr>
+          </thead>
+          <tbody id="leadRows"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Pages / Settings -->
+    <section id="tab-pages" class="tabpane hidden">
+      <div class="pages-wrap">
+        <form id="pageForm" class="page-form">
+          <h3 id="pageFormTitle">নতুন পেজ যোগ করুন</h3>
+          <label>পেজ আইডি (Page ID)</label>
+          <input id="pf-id" placeholder="যেমন 1245781858628202" autocomplete="off" />
+          <label>পেজের নাম</label>
+          <input id="pf-name" placeholder="যেমন Aroshi Shop" autocomplete="off" />
+          <label>Page Access Token</label>
+          <input id="pf-token" type="password" placeholder="EAA… টোকেন পেস্ট করুন" autocomplete="off" />
+          <small id="pf-tokenHint" class="muted"></small>
+          <label class="chk"><input type="checkbox" id="pf-active" checked /> সক্রিয় (মেসেজ টানবে)</label>
+          <div class="pf-actions">
+            <button type="submit" id="pf-save">সেভ করুন</button>
+            <button type="button" id="pf-cancel" class="ghost hidden">বাতিল</button>
+          </div>
+          <div id="pageFormErr" class="err"></div>
+          <p class="muted small">টোকেন সার্ভারে নিরাপদে রাখা হয়, কখনো পুরোটা দেখানো হয় না এবং গিটে যায় না। প্রতিটি পেজের টোকেন সেই পেজের Page Access Token (<code>pages_messaging</code> পারমিশনসহ)।</p>
+        </form>
+        <div class="pages-list-wrap">
+          <h3>যুক্ত পেজসমূহ</h3>
+          <table class="pages-table">
+            <thead><tr><th>নাম</th><th>পেজ আইডি</th><th>টোকেন</th><th>সক্রিয়</th><th></th></tr></thead>
+            <tbody id="pageRows"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

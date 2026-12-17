@@ -1,0 +1,111 @@
+// Periodically pulls new messages from every configured page and stores them.
+import { fetchConversations } from './graph.js';
+import { listPages, upsertConversation, insertMessageIfNew, upsertLead, setLeadPhoneIfEmpty } from './db.js';
+
+const INTERVAL = (Number(process.env.POLL_INTERVAL_SECONDS) || 12) * 1000;
+const CONV_LIMIT = Number(process.env.POLL_CONVERSATIONS) || 50;
+const MSG_LIMIT = Number(process.env.POLL_MESSAGES_PER_CONVERSATION) || 25;
+
+const BN = '০১২৩৪৫৬৭৮৯';
+function normalizeDigits(s) {
+  return (s || '').replace(/[০-৯]/g, (d) => String(BN.indexOf(d)));
+}
+
+// Extract a Bangladeshi mobile number (01XXXXXXXXX) from free text.
+export function extractPhone(text) {
+  const norm = normalizeDigits(text);
+  const tokens = norm.replace(/[^\d]/g, ' ').split(/\s+/).filter(Boolean);
+  for (let d of tokens) {
+    if (/^88\d{11}$/.test(d)) d = d.slice(2);
+    if (/^880\d{10}$/.test(d)) d = '0' + d.slice(3);
+    if (/^1[3-9]\d{8}$/.test(d)) d = '0' + d;
+    if (/^01[3-9]\d{8}$/.test(d)) return d;
+  }
+  const all = norm.replace(/\D/g, '');
+  const m = all.match(/01[3-9]\d{8}/);
+  return m ? m[0] : null;
+}
+
+function previewOf(m) {
+  if (m && m.message) return m.message;
+  if (m && m.attachments && (m.attachments.data || []).length) return '[অ্যাটাচমেন্ট]';
+  return '';
+}
+
+export function storeMessages(pageId, convId, msgs) {
+  const sorted = msgs.slice().sort((a, b) => new Date(a.created_time) - new Date(b.created_time));
+  for (const m of sorted) {
+    const fromPage = m.from && m.from.id === pageId ? 1 : 0;
+    const atts = m.attachments && m.attachments.data ? m.attachments.data : null;
+    const inserted = insertMessageIfNew({
+      mid: m.id,
+      conversation_id: convId,
+      page_id: pageId,
+      from_page: fromPage,
+      text: m.message || '',
+      attachments: atts ? JSON.stringify(atts) : null,
+      created_time: m.created_time,
+    });
+    if (inserted && !fromPage) {
+      const phone = extractPhone(m.message || '');
+      if (phone) setLeadPhoneIfEmpty(convId, phone);
+    }
+  }
+}
+
+async function pollPage(page) {
+  const convs = await fetchConversations(page, CONV_LIMIT, MSG_LIMIT);
+  for (const c of convs) {
+    const parts = (c.participants && c.participants.data) || [];
+    const cust = parts.find((p) => p.id !== page.id) || {};
+    const msgs = (c.messages && c.messages.data) || [];
+    const sorted = msgs.slice().sort((a, b) => new Date(a.created_time) - new Date(b.created_time));
+    const last = sorted[sorted.length - 1];
+
+    upsertConversation({
+      id: c.id,
+      page_id: page.id,
+      customer_id: cust.id || '',
+      customer_name: cust.name || cust.id || 'Unknown',
+      last_message_at: c.updated_time,
+      last_message_text: previewOf(last),
+      last_from_page: last && last.from && last.from.id === page.id ? 1 : 0,
+      unread: c.unread_count || 0,
+    });
+    upsertLead({ conversation_id: c.id, page_id: page.id, customer_id: cust.id || '', customer_name: cust.name || '' });
+    storeMessages(page.id, c.id, msgs);
+  }
+  return convs.length;
+}
+
+let running = false;
+async function pollOnce() {
+  const pages = listPages(); // read fresh each cycle — pages added in the UI are picked up automatically
+  let total = 0;
+  for (const page of pages) {
+    try {
+      total += await pollPage(page);
+    } catch (e) {
+      console.error(`[poll] ${page.name} (${page.id}): ${e.message}`);
+    }
+  }
+  return { pages: pages.length, convs: total };
+}
+
+export function startPoller() {
+  const run = async () => {
+    if (running) return;
+    running = true;
+    try {
+      const { pages, convs } = await pollOnce();
+      if (pages === 0) console.log('[poll] কোনো পেজ যোগ করা হয়নি — UI থেকে পেজ যোগ করুন।');
+      else console.log(`[poll] ${new Date().toISOString()} — ${pages} page(s), ${convs} conversations synced`);
+    } catch (e) {
+      console.error('[poll] error:', e.message);
+    } finally {
+      running = false;
+    }
+  };
+  run();
+  setInterval(run, INTERVAL);
+}

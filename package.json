@@ -1,0 +1,19 @@
+{
+  "name": "aroshi-inbox",
+  "version": "1.0.0",
+  "description": "Advanced Messenger inbox + order dashboard for Aroshi Shop (polls Facebook Graph API, coexists with the n8n bot)",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node src/server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.8.1",
+    "cookie-parser": "^1.4.7",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2"
+  }
+}

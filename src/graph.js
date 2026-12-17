@@ -1,0 +1,71 @@
+// Thin wrapper around the Facebook Graph API (Messenger), per page.
+import { GRAPH_VERSION } from './config.js';
+
+const V = GRAPH_VERSION;
+const BASE = 'https://graph.facebook.com';
+const MSG_FIELDS =
+  'id,message,from,created_time,attachments{mime_type,name,file_url,image_data,video_data}';
+
+async function graphGet(url) {
+  const res = await fetch(url);
+  let data;
+  try { data = await res.json(); } catch { data = {}; }
+  if (!res.ok || data.error) {
+    const msg = (data.error && data.error.message) || res.statusText || 'Graph error';
+    const err = new Error(msg);
+    err.detail = data.error || data;
+    throw err;
+  }
+  return data;
+}
+
+// Recent conversations with their recent messages (one poll pass) for one page.
+export async function fetchConversations(page, limit = 50, msgLimit = 25) {
+  const fields = `participants,updated_time,unread_count,messages.limit(${msgLimit}){${MSG_FIELDS}}`;
+  const url =
+    `${BASE}/${V}/${page.id}/conversations` +
+    `?platform=messenger&fields=${encodeURIComponent(fields)}` +
+    `&limit=${limit}&access_token=${encodeURIComponent(page.token)}`;
+  const data = await graphGet(url);
+  return data.data || [];
+}
+
+// Older messages for one conversation (on-demand backfill).
+export async function fetchConversationMessages(page, convId, limit = 100) {
+  const url =
+    `${BASE}/${V}/${encodeURIComponent(convId)}/messages` +
+    `?fields=${encodeURIComponent(MSG_FIELDS)}` +
+    `&limit=${limit}&access_token=${encodeURIComponent(page.token)}`;
+  const data = await graphGet(url);
+  return data.data || [];
+}
+
+// Send a plain-text message to a customer PSID from a specific page.
+export async function sendTextMessage(page, psid, text) {
+  if (!psid) throw new Error('কাস্টমার আইডি পাওয়া যায়নি।');
+  const url = `${BASE}/${V}/${page.id}/messages?access_token=${encodeURIComponent(page.token)}`;
+  const body = {
+    recipient: { id: psid },
+    messaging_type: 'RESPONSE',
+    message: { text },
+  };
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  let data;
+  try { data = await res.json(); } catch { data = {}; }
+  if (!res.ok || data.error) {
+    throw new Error((data.error && data.error.message) || 'মেসেজ পাঠানো যায়নি।');
+  }
+  return data;
+}
+
+// Stream a remote media URL through our server (avoids CORS / referrer issues).
+export async function fetchMedia(u) {
+  const res = await fetch(u);
+  if (!res.ok) throw new Error('media ' + res.status);
+  const buf = Buffer.from(await res.arrayBuffer());
+  return { buffer: buf, contentType: res.headers.get('content-type') || 'application/octet-stream' };
+}
