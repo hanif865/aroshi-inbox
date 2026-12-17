@@ -64,6 +64,15 @@ CREATE TABLE IF NOT EXISTS quick_replies (
   created_at TEXT,
   updated_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS wa_accounts (
+  id         TEXT PRIMARY KEY,
+  name       TEXT,
+  phone      TEXT,
+  active     INTEGER DEFAULT 1,
+  created_at TEXT,
+  updated_at TEXT
+);
 `);
 
 // ---- migrate older (single-page) databases ----
@@ -74,22 +83,27 @@ function ensureColumn(table, col, type) {
   }
 }
 ensureColumn('conversations', 'page_id', 'TEXT');
+ensureColumn('conversations', 'channel', "TEXT DEFAULT 'messenger'");
 ensureColumn('conversations', 'last_read_at', 'TEXT');
 ensureColumn('conversations', 'local_unread', 'INTEGER DEFAULT 0');
 ensureColumn('messages', 'page_id', 'TEXT');
 ensureColumn('leads', 'page_id', 'TEXT');
+ensureColumn('leads', 'channel', "TEXT DEFAULT 'messenger'");
 db.exec(`CREATE INDEX IF NOT EXISTS idx_conv_page ON conversations(page_id, last_message_at)`);
+db.exec(`UPDATE conversations SET channel = 'messenger' WHERE channel IS NULL OR channel = ''`);
+db.exec(`UPDATE leads SET channel = 'messenger' WHERE channel IS NULL OR channel = ''`);
 // Initialize last_read_at for pre-existing read conversations so upgrading does not falsely mark old chats unread.
 db.exec(`UPDATE conversations SET last_read_at = last_message_at WHERE last_read_at IS NULL AND COALESCE(unread, 0) = 0 AND last_message_at IS NOT NULL`);
 
 // ---- conversations ----
 const _upConv = db.prepare(`
-INSERT INTO conversations (id, page_id, customer_id, customer_name, last_message_at, last_message_text, last_from_page, unread, updated_at)
-VALUES (@id, @page_id, @customer_id, @customer_name, @last_message_at, @last_message_text, @last_from_page, @unread, @updated_at)
+INSERT INTO conversations (id, page_id, channel, customer_id, customer_name, last_message_at, last_message_text, last_from_page, unread, updated_at)
+VALUES (@id, @page_id, @channel, @customer_id, @customer_name, @last_message_at, @last_message_text, @last_from_page, @unread, @updated_at)
 ON CONFLICT(id) DO UPDATE SET
   page_id           = excluded.page_id,
-  customer_id       = excluded.customer_id,
-  customer_name     = excluded.customer_name,
+  channel           = excluded.channel,
+  customer_id       = CASE WHEN excluded.customer_id <> '' THEN excluded.customer_id ELSE conversations.customer_id END,
+  customer_name     = CASE WHEN excluded.customer_name <> '' AND excluded.customer_name <> 'Unknown' THEN excluded.customer_name ELSE conversations.customer_name END,
   last_message_at   = CASE
                         WHEN excluded.last_message_at >= COALESCE(conversations.last_message_at, '')
                         THEN excluded.last_message_at
@@ -116,6 +130,7 @@ export function upsertConversation(c) {
   _upConv.run({
     id: c.id,
     page_id: c.page_id || '',
+    channel: c.channel || 'messenger',
     customer_id: c.customer_id || '',
     customer_name: c.customer_name || '',
     last_message_at: c.last_message_at || new Date().toISOString(),
@@ -174,7 +189,8 @@ export function countConversations() {
 
 export function getConversationsList(pageId) {
   let q = `
-    SELECT c.id, c.page_id, c.customer_id, c.customer_name,
+    SELECT c.id, c.page_id, COALESCE(c.channel, 'messenger') AS channel,
+           c.customer_id, c.customer_name,
            c.last_message_at, c.last_message_text, c.last_from_page,
            c.last_read_at, c.updated_at,
            CASE
@@ -242,16 +258,16 @@ function safeParse(s) {
 
 // ---- leads ----
 const _insLead = db.prepare(`
-INSERT OR IGNORE INTO leads (conversation_id, page_id, customer_id, customer_name, status, created_at, updated_at)
-VALUES (?, ?, ?, ?, 'new', ?, ?)
+INSERT OR IGNORE INTO leads (conversation_id, page_id, channel, customer_id, customer_name, status, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, 'new', ?, ?)
 `);
-const _fillLeadName = db.prepare(`UPDATE leads SET customer_name = ? WHERE conversation_id = ? AND (customer_name IS NULL OR customer_name = '')`);
+const _fillLeadName = db.prepare(`UPDATE leads SET customer_name = ? WHERE conversation_id = ? AND (customer_name IS NULL OR customer_name = '' OR customer_name = 'Unknown')`);
 const _fillLeadPsid = db.prepare(`UPDATE leads SET customer_id = ? WHERE conversation_id = ? AND (customer_id IS NULL OR customer_id = '')`);
 const _fillLeadPage = db.prepare(`UPDATE leads SET page_id = ? WHERE conversation_id = ? AND (page_id IS NULL OR page_id = '')`);
-export function upsertLead({ conversation_id, page_id, customer_id, customer_name }) {
+export function upsertLead({ conversation_id, page_id, channel, customer_id, customer_name }) {
   const now = new Date().toISOString();
-  _insLead.run(conversation_id, page_id || '', customer_id || '', customer_name || '', now, now);
-  if (customer_name) _fillLeadName.run(customer_name, conversation_id);
+  _insLead.run(conversation_id, page_id || '', channel || 'messenger', customer_id || '', customer_name || '', now, now);
+  if (customer_name && customer_name !== 'Unknown') _fillLeadName.run(customer_name, conversation_id);
   if (customer_id) _fillLeadPsid.run(customer_id, conversation_id);
   if (page_id) _fillLeadPage.run(page_id, conversation_id);
 }
@@ -396,6 +412,40 @@ export function saveQuickReply({ id, shortcut, title, body }) {
 
 export function deleteQuickReply(id) {
   db.prepare(`DELETE FROM quick_replies WHERE id = ?`).run(Number(id));
+}
+
+// ---- WhatsApp accounts (Baileys) ----
+export function listWaAccounts() {
+  return db.prepare(`SELECT * FROM wa_accounts ORDER BY created_at ASC`).all();
+}
+export function listActiveWaAccounts() {
+  return db.prepare(`SELECT * FROM wa_accounts WHERE active = 1 ORDER BY created_at ASC`).all();
+}
+export function getWaAccount(id) {
+  return db.prepare(`SELECT * FROM wa_accounts WHERE id = ?`).get(String(id));
+}
+export function saveWaAccount({ id, name, phone, active }) {
+  const now = new Date().toISOString();
+  const accId = id ? String(id).trim() : 'wa_' + Date.now();
+  const existing = getWaAccount(accId);
+  const nm = (name && String(name).trim()) || (existing ? existing.name : 'WhatsApp');
+  const ph = phone !== undefined ? String(phone || '') : (existing ? existing.phone || '' : '');
+  const act = active === undefined ? (existing ? existing.active : 1) : (active ? 1 : 0);
+  if (existing) {
+    db.prepare(`UPDATE wa_accounts SET name = ?, phone = ?, active = ?, updated_at = ? WHERE id = ?`)
+      .run(nm, ph, act, now, accId);
+  } else {
+    db.prepare(`INSERT INTO wa_accounts (id, name, phone, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run(accId, nm, ph, act, now, now);
+  }
+  return getWaAccount(accId);
+}
+export function setWaAccountPhone(id, phone) {
+  db.prepare(`UPDATE wa_accounts SET phone = ?, updated_at = ? WHERE id = ?`)
+    .run(String(phone || ''), new Date().toISOString(), String(id));
+}
+export function deleteWaAccount(id) {
+  db.prepare(`DELETE FROM wa_accounts WHERE id = ?`).run(String(id));
 }
 
 export default db;

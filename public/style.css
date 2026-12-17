@@ -517,6 +517,34 @@ input:focus, select:focus, textarea:focus {
   color: #0066cc;
   border-color: rgba(0, 132, 255, 0.22);
 }
+.pill.wa {
+  background: rgba(37, 211, 102, 0.14);
+  color: #007a5f;
+  border-color: rgba(37, 211, 102, 0.35);
+}
+
+/* Mini channel badge tucked on avatar */
+.avatar-wrap {
+  position: relative;
+  flex-shrink: 0;
+  display: inline-flex;
+}
+.ch-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid var(--panel);
+  display: grid;
+  place-items: center;
+  font-size: 9px;
+  font-weight: 800;
+  color: #fff;
+}
+.ch-dot.wa { background: #25d366; }
+.ch-dot.fb { background: #0084ff; }
 .pill.status {
   background: #fff7e6;
   color: #b45309;
@@ -1100,16 +1128,147 @@ table.orders .save {
 table.orders .save:hover { background: var(--accent-700); }
 .saved-flash { color: var(--accent-700); font-size: 13px; font-weight: 700; margin-left: 6px; }
 
-/* ===== Pages / Settings Tab ===== */
-.pages-wrap {
-  display: flex;
-  gap: 22px;
-  padding: 20px;
-  flex-wrap: wrap;
-  align-items: flex-start;
+/* ===== Channels / Pages Settings Tab ===== */
+.channels-page {
   height: 100%;
   overflow-y: auto;
   background: var(--bg);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+.channel-section {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 20px 22px;
+  box-shadow: var(--shadow-sm);
+}
+.channel-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.channel-section-head h2 {
+  margin: 0 0 3px;
+  font-size: 18px;
+}
+.channel-section-head p { margin: 0; }
+
+.wa-add-form {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.wa-add-form input {
+  padding: 9px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel2);
+  color: var(--text);
+  font-size: 14px;
+  min-width: 230px;
+}
+.wa-add-form input:focus { background: var(--panel); }
+
+.wa-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  gap: 14px;
+  margin-top: 8px;
+  align-items: start;
+}
+.wa-card {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 16px;
+  background: #fafcfb;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.wa-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.wa-card-title {
+  font-weight: 700;
+  font-size: 15.5px;
+  color: var(--text);
+}
+.wa-card-phone {
+  font-size: 13px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.wa-status-pill {
+  font-size: 12px;
+  font-weight: 700;
+  padding: 3px 10px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.wa-status-pill.connected { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }
+.wa-status-pill.qr { background: #fffbeb; color: #b45309; border: 1px solid #fde68a; }
+.wa-status-pill.connecting { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; }
+.wa-status-pill.disconnected,
+.wa-status-pill.logged_out { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+
+.wa-qr-box {
+  background: #fff;
+  border: 1px dashed rgba(0, 168, 132, 0.45);
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+}
+.wa-qr-box img {
+  width: 220px;
+  height: 220px;
+  border-radius: 8px;
+  border: 1px solid var(--line-soft);
+}
+.wa-qr-hint {
+  font-size: 12.5px;
+  color: var(--text-sec);
+  line-height: 1.5;
+}
+.wa-card-err {
+  font-size: 12.5px;
+  color: var(--danger);
+  background: #fef2f2;
+  padding: 6px 10px;
+  border-radius: 8px;
+}
+.wa-card-actions {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin-top: auto;
+}
+.wa-card-actions .ghost { padding: 6px 11px; font-size: 13px; }
+.wa-empty {
+  color: var(--muted);
+  font-size: 14px;
+  padding: 12px 2px;
+}
+
+.pages-wrap {
+  display: flex;
+  gap: 22px;
+  padding: 4px 0 0;
+  flex-wrap: wrap;
+  align-items: flex-start;
 }
 .page-form {
   background: var(--panel);

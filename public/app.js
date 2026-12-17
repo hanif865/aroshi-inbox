@@ -42,6 +42,8 @@ const state = {
   listTimer: null,
   pages: [],
   pageMap: {},
+  pageChannelMap: {},
+  waAccounts: [],
   pageFilter: 'all',
   // Active thread incremental render state
   threadMsgs: [],
@@ -66,6 +68,16 @@ const state = {
   pendingFile: null,
   pendingPreviewUrl: null,
 };
+
+function avatarWithChannel(name, channel, size) {
+  const wrap = el('div', 'avatar-wrap');
+  wrap.appendChild(avatarEl(name, size));
+  const isWa = channel === 'whatsapp';
+  const dot = el('span', 'ch-dot ' + (isWa ? 'wa' : 'fb'), isWa ? 'W' : 'M');
+  dot.title = isWa ? 'WhatsApp' : 'Messenger';
+  wrap.appendChild(dot);
+  return wrap;
+}
 
 function pageName(id) { return state.pageMap[id] || id || ''; }
 
@@ -295,6 +307,16 @@ function connectSSE() {
     es.addEventListener('lead', () => {
       loadConversations();
       if (state.activeTab === 'orders') loadLeads();
+    });
+
+    es.addEventListener('wa_status', (e) => {
+      let data;
+      try { data = JSON.parse(e.data); } catch { return; }
+      const idx = state.waAccounts.findIndex((a) => a.id === data.id);
+      if (idx >= 0) state.waAccounts[idx] = { ...state.waAccounts[idx], ...data };
+      else state.waAccounts.push(data);
+      if (state.activeTab === 'pages') renderWaAccounts();
+      if (data.status === 'connected') loadPages();
     });
   } catch {
     setLiveStatus(false);
@@ -600,14 +622,19 @@ async function loadPages() {
     state.pages = await res.json();
   } catch { state.pages = []; }
   state.pageMap = {};
-  for (const p of state.pages) state.pageMap[p.id] = p.name;
+  state.pageChannelMap = {};
+  for (const p of state.pages) {
+    state.pageMap[p.id] = p.name;
+    state.pageChannelMap[p.id] = p.channel || 'messenger';
+  }
   const sel = $('#pageFilter');
   sel.innerHTML = '';
-  const all = el('option', null, state.pages.length > 1 ? 'সব পেজ' : 'পেজ');
+  const all = el('option', null, state.pages.length > 1 ? 'সব চ্যানেল' : 'চ্যানেল');
   all.value = 'all';
   sel.appendChild(all);
   for (const p of state.pages) {
-    const o = el('option', null, p.name);
+    const prefix = p.channel === 'whatsapp' ? '🟢 ' : '🔵 ';
+    const o = el('option', null, prefix + p.name);
     o.value = p.id;
     sel.appendChild(o);
   }
@@ -647,7 +674,7 @@ function switchTab(tab) {
   $('#tab-orders').classList.toggle('hidden', tab !== 'orders');
   $('#tab-pages').classList.toggle('hidden', tab !== 'pages');
   if (tab === 'orders') loadLeads();
-  if (tab === 'pages') loadPagesAdmin();
+  if (tab === 'pages') { loadWaAccounts(); loadPagesAdmin(); }
 }
 
 document.querySelectorAll('.tab').forEach((btn) => {
@@ -683,6 +710,127 @@ document.addEventListener('click', (e) => {
   if (pop && !pop.contains(e.target) && btn && !btn.contains(e.target) && e.target !== $('#replyInput')) {
     closeQrPopup();
   }
+});
+
+// ---------- WhatsApp accounts (Baileys) ----------
+const WA_STATUS_LABELS = {
+  connected: '🟢 সংযুক্ত',
+  qr: '📱 QR স্ক্যান করুন',
+  connecting: '⏳ সংযোগ হচ্ছে...',
+  disconnected: '⚪ বিচ্ছিন্ন',
+  logged_out: '🔴 লগআউট',
+};
+
+async function loadWaAccounts() {
+  try {
+    const res = await api('/api/whatsapp');
+    state.waAccounts = await res.json();
+    renderWaAccounts();
+  } catch {}
+}
+
+function renderWaAccounts() {
+  const box = $('#waList');
+  if (!box) return;
+  box.innerHTML = '';
+  if (!state.waAccounts.length) {
+    box.appendChild(el('div', 'wa-empty', 'এখনো কোনো WhatsApp নম্বর যুক্ত করা হয়নি। উপরে নাম লিখে "+ WhatsApp যোগ করুন" চাপুন।'));
+    return;
+  }
+  for (const w of state.waAccounts) {
+    const card = el('div', 'wa-card');
+
+    const top = el('div', 'wa-card-top');
+    const info = el('div');
+    info.appendChild(el('div', 'wa-card-title', w.name || w.id));
+    info.appendChild(el('div', 'wa-card-phone', w.phone ? '📞 ' + w.phone : 'নম্বর এখনো যুক্ত হয়নি'));
+    top.appendChild(info);
+    top.appendChild(el('span', 'wa-status-pill ' + (w.status || 'disconnected'), WA_STATUS_LABELS[w.status] || w.status));
+    card.appendChild(top);
+
+    if (w.status === 'qr' && w.qrDataUrl) {
+      const qrBox = el('div', 'wa-qr-box');
+      const img = el('img');
+      img.src = w.qrDataUrl;
+      img.alt = 'WhatsApp QR কোড';
+      qrBox.appendChild(img);
+      qrBox.appendChild(el('div', 'wa-qr-hint', 'ফোনে WhatsApp খুলুন → Linked Devices → Link a Device → এই QR কোড স্ক্যান করুন।'));
+      card.appendChild(qrBox);
+    }
+
+    if (w.lastError) {
+      card.appendChild(el('div', 'wa-card-err', w.lastError));
+    }
+
+    const acts = el('div', 'wa-card-actions');
+    if (w.status !== 'connected') {
+      const connBtn = el('button', 'ghost', w.status === 'qr' ? '↻ নতুন QR' : '🔗 কানেক্ট / QR');
+      connBtn.type = 'button';
+      connBtn.addEventListener('click', async () => {
+        connBtn.disabled = true;
+        try {
+          await api('/api/whatsapp/' + encodeURIComponent(w.id) + '/connect', { method: 'POST' });
+          await loadWaAccounts();
+        } finally { connBtn.disabled = false; }
+      });
+      acts.appendChild(connBtn);
+    } else {
+      const loBtn = el('button', 'ghost', 'লগআউট');
+      loBtn.type = 'button';
+      loBtn.addEventListener('click', async () => {
+        if (!confirm(`"${w.name}" WhatsApp থেকে লগআউট করবেন?`)) return;
+        loBtn.disabled = true;
+        try {
+          await api('/api/whatsapp/' + encodeURIComponent(w.id) + '/disconnect', {
+            method: 'POST',
+            body: JSON.stringify({ logout: true }),
+          });
+          await loadWaAccounts();
+          await loadPages();
+        } finally { loBtn.disabled = false; }
+      });
+      acts.appendChild(loBtn);
+    }
+
+    const delBtn = el('button', 'ghost danger', 'ডিলিট');
+    delBtn.type = 'button';
+    delBtn.addEventListener('click', async () => {
+      if (!confirm(`"${w.name}" WhatsApp অ্যাকাউন্টটি মুছে ফেলবেন?`)) return;
+      delBtn.disabled = true;
+      try {
+        await api('/api/whatsapp/' + encodeURIComponent(w.id), { method: 'DELETE' });
+        await loadWaAccounts();
+        await loadPages();
+      } finally { delBtn.disabled = false; }
+    });
+    acts.appendChild(delBtn);
+
+    card.appendChild(acts);
+    box.appendChild(card);
+  }
+}
+
+$('#waAddForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('#waFormErr').textContent = '';
+  const name = $('#wa-name').value.trim();
+  if (!name) { $('#waFormErr').textContent = 'WhatsApp অ্যাকাউন্টের একটা নাম দিন (যেমন: Aroshi WhatsApp)'; return; }
+  const btn = $('#wa-add-btn');
+  btn.disabled = true;
+  try {
+    const res = await api('/api/whatsapp', {
+      method: 'POST',
+      body: JSON.stringify({ name, active: true }),
+    });
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({}));
+      $('#waFormErr').textContent = d.error || 'যুক্ত করা যায়নি';
+      return;
+    }
+    $('#wa-name').value = '';
+    await loadWaAccounts();
+    await loadPages();
+  } finally { btn.disabled = false; }
 });
 
 // ---------- pages / settings ----------
@@ -879,12 +1027,15 @@ function getFilteredConversations() {
   return state.conversations.filter((c) => {
     if (state.convFilter === 'unread' && !(c.unread > 0)) return false;
     if (state.convFilter === 'phone' && !c.lead_phone) return false;
+    if (state.convFilter === 'whatsapp' && (c.channel || 'messenger') !== 'whatsapp') return false;
+    if (state.convFilter === 'messenger' && (c.channel || 'messenger') !== 'messenger') return false;
     if (q) {
       const hay = [
         c.customer_name,
         c.lead_phone,
         c.last_message_text,
         pageName(c.page_id),
+        c.channel,
       ].join(' ').toLowerCase();
       if (!hay.includes(q)) return false;
     }
@@ -927,7 +1078,8 @@ function renderConvList() {
 
       const d = el('div', cls);
       d.dataset.id = c.id;
-      d.appendChild(avatarEl(c.customer_name));
+      const ch = c.channel || 'messenger';
+      d.appendChild(avatarWithChannel(c.customer_name, ch));
 
       const main = el('div', 'conv-main');
 
@@ -951,8 +1103,8 @@ function renderConvList() {
       main.appendChild(row2);
 
       const badges = el('div', 'badges');
-      if (state.pages.length > 1 && state.pageFilter === 'all' && c.page_id) {
-        badges.appendChild(el('span', 'pill page', pageName(c.page_id)));
+      if (c.page_id && (state.pages.length > 1 || ch === 'whatsapp')) {
+        badges.appendChild(el('span', ch === 'whatsapp' ? 'pill wa' : 'pill page', (ch === 'whatsapp' ? 'WhatsApp • ' : '') + pageName(c.page_id)));
       }
       if (c.lead_phone) {
         badges.appendChild(el('span', 'pill phone', '📞 ' + c.lead_phone));
@@ -1373,19 +1525,20 @@ function buildThreadShell(conv) {
 function updateThreadHeader(conv) {
   const identity = $('#headIdentity');
   if (!identity) return;
+  const ch = conv.channel || 'messenger';
+  const isWa = ch === 'whatsapp';
+
   identity.innerHTML = '';
-  identity.appendChild(avatarEl(conv.customer_name, 'sm'));
+  identity.appendChild(avatarWithChannel(conv.customer_name, ch, 'sm'));
 
   const meta = el('div', 'head-meta');
   meta.appendChild(el('div', 'h-name', conv.customer_name || 'Unknown'));
 
   const sub = el('div', 'h-sub');
-  const parts = [];
-  if (conv.page_id) parts.push(pageName(conv.page_id));
-  if (parts.length) sub.appendChild(el('span', null, parts.join(' • ')));
+  const label = (isWa ? 'WhatsApp • ' : '') + (conv.page_id ? pageName(conv.page_id) : (isWa ? '' : 'Messenger'));
+  if (label) sub.appendChild(el('span', isWa ? 'pill wa' : 'pill page', label));
 
   if (conv.lead_phone) {
-    if (parts.length) sub.appendChild(el('span', null, '•'));
     const phBtn = el('button', 'h-phone-btn', '📞 ' + conv.lead_phone);
     phBtn.type = 'button';
     phBtn.title = 'ফোন নম্বর কপি করতে ক্লিক করুন';
@@ -1405,8 +1558,8 @@ function updateThreadHeader(conv) {
     sub.appendChild(el('span', 'pill status ' + conv.lead_status, STATUS_LABELS[conv.lead_status] || conv.lead_status));
   }
 
-  // 24-hour messaging window pill
-  const win = compute24hWindow(conv);
+  // 24-hour messaging window pill (Facebook Messenger only; WhatsApp has no 24h cap)
+  const win = isWa ? null : compute24hWindow(conv);
   if (win) {
     const icon = win.status === 'ok' ? '🟢' : win.status === 'warn' ? '🟡' : '🔴';
     const wp = el('span', 'window-pill ' + win.status, `${icon} ${win.label}`);
@@ -1419,6 +1572,11 @@ function updateThreadHeader(conv) {
   const winBanner = $('#windowBanner');
   if (winBanner) {
     winBanner.classList.toggle('hidden', !(win && win.status === 'expired'));
+  }
+
+  const bfBtn = $('#backfillBtn');
+  if (bfBtn) {
+    bfBtn.classList.toggle('hidden', isWa);
   }
 
   meta.appendChild(sub);
@@ -1779,9 +1937,12 @@ function renderInfoDrawer(conv) {
   drawer.appendChild(head);
 
   const prof = el('div', 'drawer-profile');
-  prof.appendChild(avatarEl(conv.customer_name, 'lg'));
+  const ch = conv.channel || 'messenger';
+  prof.appendChild(avatarWithChannel(conv.customer_name, ch, 'lg'));
   prof.appendChild(el('h3', null, conv.customer_name || 'Unknown'));
-  if (conv.page_id) prof.appendChild(el('span', 'pill page', pageName(conv.page_id)));
+  if (conv.page_id) {
+    prof.appendChild(el('span', ch === 'whatsapp' ? 'pill wa' : 'pill page', (ch === 'whatsapp' ? 'WhatsApp • ' : '') + pageName(conv.page_id)));
+  }
   drawer.appendChild(prof);
 
   const form = el('form', 'drawer-form');

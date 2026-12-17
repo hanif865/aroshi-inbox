@@ -59,7 +59,7 @@
             <circle cx="12" cy="12" r="3"/>
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
           </svg>
-          <span class="tl">পেজ</span>
+          <span class="tl">চ্যানেল</span>
         </button>
       </nav>
 
@@ -87,6 +87,8 @@
               <button type="button" class="chip active" data-filter="all">সব</button>
               <button type="button" class="chip" data-filter="unread">অপঠিত <span id="chipUnreadCount" class="chip-count hidden">0</span></button>
               <button type="button" class="chip" data-filter="phone">ফোন আছে</button>
+              <button type="button" class="chip chip-wa" data-filter="whatsapp">WhatsApp</button>
+              <button type="button" class="chip chip-fb" data-filter="messenger">Messenger</button>
             </div>
           </div>
           <div class="conv-list" id="convList"></div>
@@ -137,32 +139,59 @@
       </div>
     </section>
 
-    <!-- Pages / Settings -->
+    <!-- Pages / Channels Settings -->
     <section id="tab-pages" class="tabpane hidden">
-      <div class="pages-wrap">
-        <form id="pageForm" class="page-form">
-          <h3 id="pageFormTitle">নতুন পেজ যোগ করুন</h3>
-          <label>পেজ আইডি (Page ID)</label>
-          <input id="pf-id" placeholder="যেমন 1245781858628202" autocomplete="off" />
-          <label>পেজের নাম</label>
-          <input id="pf-name" placeholder="যেমন Aroshi Shop" autocomplete="off" />
-          <label>Page Access Token</label>
-          <input id="pf-token" type="password" placeholder="EAA… টোকেন পেস্ট করুন" autocomplete="off" />
-          <small id="pf-tokenHint" class="muted"></small>
-          <label class="chk"><input type="checkbox" id="pf-active" checked /> সক্রিয় (মেসেজ টানবে)</label>
-          <div class="pf-actions">
-            <button type="submit" id="pf-save">সেভ করুন</button>
-            <button type="button" id="pf-cancel" class="ghost hidden">বাতিল</button>
+      <div class="channels-page">
+        <!-- WhatsApp (Baileys) Section -->
+        <div class="channel-section">
+          <div class="channel-section-head">
+            <div>
+              <h2>🟢 WhatsApp চ্যানেল (Baileys)</h2>
+              <p class="muted">কোনো ব্রাউজার ছাড়াই হালকা Baileys দিয়ে একাধিক WhatsApp নম্বর QR স্ক্যান করে কানেক্ট করুন।</p>
+            </div>
+            <form id="waAddForm" class="wa-add-form">
+              <input id="wa-name" type="text" placeholder="নামের লেবেল (যেমন: Aroshi WhatsApp)" autocomplete="off" />
+              <button type="submit" id="wa-add-btn" class="btn-primary">+ WhatsApp যোগ করুন</button>
+            </form>
           </div>
-          <div id="pageFormErr" class="err"></div>
-          <p class="muted small">টোকেন সার্ভারে নিরাপদে রাখা হয়, কখনো পুরোটা দেখানো হয় না এবং গিটে যায় না। প্রতিটি পেজের টোকেন সেই পেজের Page Access Token (<code>pages_messaging</code> পারমিশনসহ)।</p>
-        </form>
-        <div class="pages-list-wrap">
-          <h3>যুক্ত পেজসমূহ</h3>
-          <table class="pages-table">
-            <thead><tr><th>নাম</th><th>পেজ আইডি</th><th>টোকেন</th><th>সক্রিয়</th><th></th></tr></thead>
-            <tbody id="pageRows"></tbody>
-          </table>
+          <div id="waFormErr" class="err"></div>
+          <div id="waList" class="wa-grid"></div>
+        </div>
+
+        <!-- Facebook Messenger Pages Section -->
+        <div class="channel-section">
+          <div class="channel-section-head">
+            <div>
+              <h2>🔵 Facebook Messenger পেজসমূহ</h2>
+              <p class="muted">আপনার ফেসবুক পেজগুলোর Page ID ও Page Access Token দিয়ে মেসেজ যুক্ত করুন।</p>
+            </div>
+          </div>
+          <div class="pages-wrap">
+            <form id="pageForm" class="page-form">
+              <h3 id="pageFormTitle">নতুন পেজ যোগ করুন</h3>
+              <label>পেজ আইডি (Page ID)</label>
+              <input id="pf-id" placeholder="যেমন 1245781858628202" autocomplete="off" />
+              <label>পেজের নাম</label>
+              <input id="pf-name" placeholder="যেমন Aroshi Shop" autocomplete="off" />
+              <label>Page Access Token</label>
+              <input id="pf-token" type="password" placeholder="EAA… টোকেন পেস্ট করুন" autocomplete="off" />
+              <small id="pf-tokenHint" class="muted"></small>
+              <label class="chk"><input type="checkbox" id="pf-active" checked /> সক্রিয় (মেসেজ টানবে)</label>
+              <div class="pf-actions">
+                <button type="submit" id="pf-save">সেভ করুন</button>
+                <button type="button" id="pf-cancel" class="ghost hidden">বাতিল</button>
+              </div>
+              <div id="pageFormErr" class="err"></div>
+              <p class="muted small">টোকেন সার্ভারে নিরাপদে রাখা হয়, কখনো পুরোটা দেখানো হয় না এবং গিটে যায় না। প্রতিটি পেজের টোকেন সেই পেজের Page Access Token (<code>pages_messaging</code> পারমিশনসহ)।</p>
+            </form>
+            <div class="pages-list-wrap">
+              <h3>যুক্ত পেজসমূহ</h3>
+              <table class="pages-table">
+                <thead><tr><th>নাম</th><th>পেজ আইডি</th><th>টোকেন</th><th>সক্রিয়</th><th></th></tr></thead>
+                <tbody id="pageRows"></tbody>
+              </table>
+            </div>
+          </div>
         </div>
       </div>
     </section>

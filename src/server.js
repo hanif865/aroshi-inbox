@@ -19,12 +19,25 @@ import {
   savePage,
   deletePage,
   countPages,
+  listActiveWaAccounts,
+  getWaAccount,
+  saveWaAccount,
+  deleteWaAccount,
   listQuickReplies,
   saveQuickReply,
   deleteQuickReply,
 } from './db.js';
 import { sendTextMessage, sendMediaMessage, fetchConversationMessages, fetchMedia } from './graph.js';
 import { storeMessages, startPoller } from './poller.js';
+import {
+  listWaAccountsWithStatus,
+  connectWaAccount,
+  disconnectWaAccount,
+  removeWaAccount,
+  sendWaText,
+  sendWaMedia,
+  startWhatsApp,
+} from './whatsapp.js';
 import { getPages as bootstrapPages } from './config.js';
 import { makeToken, validToken, checkPassword, COOKIE_MAX_AGE } from './auth.js';
 import { registerSseClient, broadcast } from './events.js';
@@ -52,10 +65,14 @@ app.post('/api/login', (req, res) => {
 app.post('/api/logout', (req, res) => { res.clearCookie('sess'); res.json({ ok: true }); });
 app.get('/api/me', (req, res) => res.json({ authed: authed(req) }));
 
-// ---- pages (managed from the UI) ----
-// dropdown filter — active pages only, safe fields
-app.get('/api/pages', needAuth, (req, res) => res.json(listPagesPublic(true).map((p) => ({ id: p.id, name: p.name }))));
-// management list — all pages, token masked
+// ---- pages & channels (managed from the UI) ----
+// dropdown filter — active Messenger pages + active WhatsApp accounts
+app.get('/api/pages', needAuth, (req, res) => {
+  const fb = listPagesPublic(true).map((p) => ({ id: p.id, name: p.name, channel: 'messenger' }));
+  const wa = listActiveWaAccounts().map((w) => ({ id: w.id, name: w.name || w.phone || w.id, channel: 'whatsapp', phone: w.phone || '' }));
+  res.json([...fb, ...wa]);
+});
+// management list — all Messenger pages, token masked
 app.get('/api/pages/all', needAuth, (req, res) => res.json(listPagesPublic(false)));
 // add or update a page (token optional on update — leave blank to keep the existing one)
 app.post('/api/pages', needAuth, (req, res) => {
@@ -75,6 +92,61 @@ app.post('/api/pages', needAuth, (req, res) => {
 app.delete('/api/pages/:id', needAuth, (req, res) => {
   deletePage(req.params.id);
   res.json({ ok: true });
+});
+
+// ---- WhatsApp accounts (Baileys) ----
+app.get('/api/whatsapp', needAuth, (req, res) => {
+  res.json(listWaAccountsWithStatus());
+});
+
+app.post('/api/whatsapp', needAuth, async (req, res) => {
+  try {
+    const { id, name, active } = req.body || {};
+    if (!id && !(name && String(name).trim())) {
+      return res.status(400).json({ error: 'WhatsApp অ্যাকাউন্টের নাম দিন' });
+    }
+    const acc = saveWaAccount({ id, name, active });
+    if (acc.active) {
+      connectWaAccount(acc.id).catch((e) => console.error(`[wa:${acc.id}] connect error:`, e.message));
+    } else {
+      await disconnectWaAccount(acc.id, { logout: false });
+    }
+    res.json({ ok: true, account: acc });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
+app.post('/api/whatsapp/:id/connect', needAuth, async (req, res) => {
+  try {
+    const acc = getWaAccount(req.params.id);
+    if (!acc) return res.status(404).json({ error: 'WhatsApp অ্যাকাউন্ট পাওয়া যায়নি' });
+    if (!acc.active) saveWaAccount({ id: acc.id, active: true });
+    connectWaAccount(acc.id).catch((e) => console.error(`[wa:${acc.id}] connect error:`, e.message));
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
+app.post('/api/whatsapp/:id/disconnect', needAuth, async (req, res) => {
+  try {
+    const logout = !!(req.body && req.body.logout);
+    await disconnectWaAccount(req.params.id, { logout });
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
+app.delete('/api/whatsapp/:id', needAuth, async (req, res) => {
+  try {
+    await removeWaAccount(req.params.id);
+    deleteWaAccount(req.params.id);
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
 });
 
 // ---- realtime SSE stream ----
@@ -121,9 +193,16 @@ app.post('/api/conversations/:id/send', needAuth, async (req, res) => {
     if (!text) return res.status(400).json({ error: 'খালি মেসেজ' });
     const conv = getConversation(req.params.id);
     if (!conv || !conv.customer_id) return res.status(404).json({ error: 'কথোপকথন পাওয়া যায়নি' });
-    const page = getPageById(conv.page_id);
-    if (!page) return res.status(400).json({ error: 'এই পেজের টোকেন কনফিগার করা নেই' });
-    const result = await sendTextMessage(page, conv.customer_id, text);
+
+    let result;
+    if (conv.channel === 'whatsapp') {
+      result = await sendWaText(conv.page_id, conv.customer_id, text);
+    } else {
+      const page = getPageById(conv.page_id);
+      if (!page) return res.status(400).json({ error: 'এই পেজের টোকেন কনফিগার করা নেই' });
+      result = await sendTextMessage(page, conv.customer_id, text);
+    }
+
     const mid = result.message_id || 'local_' + Date.now();
     const created_time = new Date().toISOString();
     const msg = {
@@ -137,7 +216,7 @@ app.post('/api/conversations/:id/send', needAuth, async (req, res) => {
     };
     insertMessageIfNew(msg);
     touchConversationOnSend(req.params.id, text, created_time);
-    broadcast('message', { conversation_id: req.params.id, page_id: conv.page_id, messages: [msg], incoming_count: 0 });
+    broadcast('message', { conversation_id: req.params.id, page_id: conv.page_id, channel: conv.channel || 'messenger', messages: [msg], incoming_count: 0 });
     res.json({ ok: true, result, message: msg });
   } catch (e) {
     res.status(400).json({ error: e.message });
@@ -155,8 +234,6 @@ app.post(
       if (!buf.length) return res.status(400).json({ error: 'কোনো ফাইল পাওয়া যায়নি' });
       const conv = getConversation(req.params.id);
       if (!conv || !conv.customer_id) return res.status(404).json({ error: 'কথোপকথন পাওয়া যায়নি' });
-      const page = getPageById(conv.page_id);
-      if (!page) return res.status(400).json({ error: 'এই পেজের টোকেন কনফিগার করা নেই' });
 
       const mimeType = String(req.headers['x-file-type'] || req.headers['content-type'] || 'application/octet-stream').split(';')[0].trim();
       let rawName = 'attachment';
@@ -169,11 +246,22 @@ app.post(
       const baseSafe = path.basename(rawName, path.extname(rawName)).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40) || 'file';
       const uploadName = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}_${baseSafe}${ext}`;
 
-      const result = await sendMediaMessage(page, conv.customer_id, {
-        buffer: buf,
-        filename: baseSafe + ext,
-        mimeType,
-      });
+      let result;
+      if (conv.channel === 'whatsapp') {
+        result = await sendWaMedia(conv.page_id, conv.customer_id, {
+          buffer: buf,
+          filename: rawName,
+          mimeType,
+        });
+      } else {
+        const page = getPageById(conv.page_id);
+        if (!page) return res.status(400).json({ error: 'এই পেজের টোকেন কনফিগার করা নেই' });
+        result = await sendMediaMessage(page, conv.customer_id, {
+          buffer: buf,
+          filename: baseSafe + ext,
+          mimeType,
+        });
+      }
 
       // Persist local copy under data/uploads so the sent attachment renders immediately and never expires
       fs.writeFileSync(path.join(UPLOAD_DIR, uploadName), buf);
@@ -212,7 +300,7 @@ app.post(
         attachments: [attObj],
         created_time,
       };
-      broadcast('message', { conversation_id: req.params.id, page_id: conv.page_id, messages: [msg], incoming_count: 0 });
+      broadcast('message', { conversation_id: req.params.id, page_id: conv.page_id, channel: conv.channel || 'messenger', messages: [msg], incoming_count: 0 });
       res.json({ ok: true, result, message: msg });
     } catch (e) {
       res.status(400).json({ error: e.message });
@@ -233,6 +321,9 @@ app.post('/api/conversations/:id/backfill', needAuth, async (req, res) => {
   try {
     const conv = getConversation(req.params.id);
     if (!conv) return res.status(404).json({ error: 'কথোপকথন পাওয়া যায়নি' });
+    if (conv.channel === 'whatsapp') {
+      return res.json({ ok: true, count: 0 });
+    }
     const page = getPageById(conv.page_id);
     if (!page) return res.status(400).json({ error: 'এই পেজের টোকেন কনফিগার করা নেই' });
     const msgs = await fetchConversationMessages(page, req.params.id, 150);
@@ -256,7 +347,13 @@ app.patch('/api/leads/:id', needAuth, (req, res) => {
 
 app.get('/api/leads.csv', needAuth, (req, res) => {
   const rows = getLeads(req.query.status, req.query.page);
-  const nameOf = (id) => { const p = getPageById(id); return p ? p.name : (id || ''); };
+  const nameOf = (id) => {
+    const p = getPageById(id);
+    if (p) return p.name;
+    const w = getWaAccount(id);
+    if (w) return w.name || w.phone || id;
+    return id || '';
+  };
   const cols = ['id', 'page', 'customer_name', 'phone', 'address', 'status', 'note', 'last_message_at'];
   const esc = (v) => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
   const lines = [cols.join(',')];
@@ -306,4 +403,5 @@ app.listen(PORT, () => {
   }
   seedPages();
   startPoller();
+  startWhatsApp();
 });
