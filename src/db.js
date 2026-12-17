@@ -383,6 +383,10 @@ export function getLeads(status, pageId) {
   return db.prepare(q).all(...args);
 }
 
+export function getLeadByConversation(convId) {
+  return db.prepare(`SELECT * FROM leads WHERE conversation_id = ?`).get(String(convId || ''));
+}
+
 export function updateLead(id, fields) {
   const allowed = ['customer_name', 'phone', 'address', 'note', 'status'];
   const sets = [];
@@ -538,10 +542,14 @@ export function deleteWaAccount(id) {
 }
 
 // ---- AI settings & per-channel AI config ----
-const DEFAULT_AI_PROMPT = `তুমি Aroshi Shop-এর একজন ভদ্র, আন্তরিক ও দক্ষ কাস্টমার কেয়ার অ্যাসিস্ট্যান্ট।
-- সহজ, স্বাভাবিক ও সংক্ষিপ্ত বাংলায় উত্তর দাও (২–৪ লাইনের মধ্যে)।
-- কাস্টমার অর্ডার করতে চাইলে তার পুরো নাম, মোবাইল নম্বর ও সম্পূর্ণ ঠিকানা বিনয়ের সাথে চাও।
-- কোনো তথ্য নিশ্চিত না জানলে বানিয়ে বলবে না; জানাবে যে আমাদের প্রতিনিধি একটু পরেই বিস্তারিত জানিয়ে দেবে।`;
+// Shop-specific FACTS only (products, prices, delivery). The behavioural rules
+// (human tone, new-vs-old order handling, anti-filler, phone collection, handover)
+// are enforced in code inside ai.js buildSystemInstruction, so they always apply
+// even if this note is edited. Add/adjust your product list here from the UI.
+const DEFAULT_AI_PROMPT = `[শপের তথ্য — Aroshi Shop]
+- স্লিমিং বেল্ট: ১ পিস ৩৫০৳, ২ পিস ৬০০৳। ডেলিভারি ফ্রি, সারা দেশে ক্যাশ অন ডেলিভারি।
+- অন্য প্রোডাক্ট (যেমন এনার্জি বুস্টার) থাকলে দাম/বিবরণ এখানে যোগ করুন — এখানে না থাকলে AI দাম বানাবে না, প্রতিনিধি নিশ্চিত করে জানাবে বলবে।
+- ডেলিভারি সময়: ঢাকায় ১–২ দিন, ঢাকার বাইরে ২–৩ দিন (আনুমানিক)।`;
 
 function ensureAiSettingsRow() {
   const row = db.prepare(`SELECT * FROM ai_settings WHERE id = 1`).get();
