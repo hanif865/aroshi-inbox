@@ -19,6 +19,18 @@ let state = {
 
 function pageName(id) { return state.pageMap[id] || id || ''; }
 
+const AV_COLORS = ['#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6', '#14b8a6', '#ef4444', '#f97316', '#06b6d4'];
+function avatarEl(name, small) {
+  const n = (name || '?').trim();
+  const parts = n.split(/\s+/).filter(Boolean);
+  let ini = ((parts[0] ? parts[0][0] : '') + (parts[1] ? parts[1][0] : '')) || '?';
+  ini = ini.toUpperCase();
+  let h = 0; for (let i = 0; i < n.length; i++) h = (h * 31 + n.charCodeAt(i)) >>> 0;
+  const a = el('div', 'avatar' + (small ? ' sm' : ''), ini);
+  a.style.background = AV_COLORS[h % AV_COLORS.length];
+  return a;
+}
+
 async function api(path, opts) {
   const res = await fetch(path, {
     headers: { 'Content-Type': 'application/json' },
@@ -200,20 +212,25 @@ function renderConvList() {
   const box = $('#convList');
   box.innerHTML = '';
   for (const c of state.conversations) {
-    const d = el('div', 'conv' + (c.id === state.activeConv ? ' active' : ''));
+    let cls = 'conv' + (c.id === state.activeConv ? ' active' : '');
+    if (c.unread) cls += ' has-unread';
+    const d = el('div', cls);
+    d.appendChild(avatarEl(c.customer_name));
+    const main = el('div', 'conv-main');
     const row1 = el('div', 'row1');
     row1.appendChild(el('span', 'name', c.customer_name || 'Unknown'));
     row1.appendChild(el('span', 'time', fmtTime(c.last_message_at)));
-    d.appendChild(row1);
+    main.appendChild(row1);
     const prev = (c.last_from_page ? 'আপনি: ' : '') + (c.last_message_text || '');
-    d.appendChild(el('div', 'prev', prev));
+    main.appendChild(el('div', 'prev', prev));
     const badges = el('div', 'badges');
     if (state.pages.length > 1 && state.pageFilter === 'all' && c.page_id) {
       badges.appendChild(el('span', 'pill page', pageName(c.page_id)));
     }
     if (c.lead_phone) badges.appendChild(el('span', 'pill phone', '📞 ' + c.lead_phone));
     if (c.unread) badges.appendChild(el('span', 'pill unread', 'নতুন ' + c.unread));
-    if (badges.children.length) d.appendChild(badges);
+    if (badges.children.length) main.appendChild(badges);
+    d.appendChild(main);
     d.addEventListener('click', () => openThread(c.id));
     box.appendChild(d);
   }
@@ -274,17 +291,19 @@ async function renderThread() {
   thread.innerHTML = '';
 
   const head = el('div', 'thread-head');
+  head.appendChild(avatarEl(conv.customer_name, true));
   head.appendChild(el('div', 'h-name', conv.customer_name || 'Unknown'));
   if (state.pages.length > 1 && conv.page_id) head.appendChild(el('span', 'pill page', pageName(conv.page_id)));
   if (conv.lead_phone) head.appendChild(el('span', 'pill phone', '📞 ' + conv.lead_phone));
-  const back = el('button', 'ghost', '← তালিকা');
-  back.addEventListener('click', () => { $('.inbox').classList.remove('show-thread'); });
+  head.appendChild(el('div', 'spacer'));
   const bf = el('button', 'ghost', '↻ পুরোনো মেসেজ');
   bf.addEventListener('click', async () => {
     bf.disabled = true;
     try { await api('/api/conversations/' + encodeURIComponent(id) + '/backfill', { method: 'POST' }); await renderThread(); }
     finally { bf.disabled = false; }
   });
+  const back = el('button', 'ghost', '← তালিকা');
+  back.addEventListener('click', () => { $('.inbox').classList.remove('show-thread'); });
   head.appendChild(bf);
   head.appendChild(back);
   thread.appendChild(head);
