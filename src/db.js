@@ -165,7 +165,9 @@ export function countConversations() {
 
 export function getConversationsList(pageId) {
   let q = `
-    SELECT c.*,
+    SELECT c.id, c.page_id, c.customer_id, c.customer_name,
+           c.last_message_at, c.last_message_text, c.last_from_page,
+           c.last_read_at, c.updated_at,
            CASE
              WHEN COALESCE(c.local_unread, 0) > 0 THEN c.local_unread
              WHEN COALESCE(c.unread, 0) > 0 AND (c.last_read_at IS NULL OR c.last_message_at > c.last_read_at) THEN c.unread
@@ -209,12 +211,13 @@ export function insertMessageIfNew(m) {
 }
 
 const _getMsgs = db.prepare(`
-SELECT * FROM (
-  SELECT * FROM messages
+SELECT mid, conversation_id, page_id, from_page, text, attachments, created_time FROM (
+  SELECT mid, conversation_id, page_id, from_page, text, attachments, created_time, rowid AS _rid
+  FROM messages
   WHERE conversation_id = ?
   ORDER BY created_time DESC, rowid DESC
   LIMIT ?
-) ORDER BY created_time ASC, rowid ASC
+) ORDER BY created_time ASC, _rid ASC
 `);
 export function getMessages(id, limit) {
   return _getMsgs.all(id, limit || 300).map((m) => ({
