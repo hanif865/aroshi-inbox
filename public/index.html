@@ -64,6 +64,7 @@
       </nav>
 
       <div class="topbar-right">
+        <span id="liveIndicator" class="live-pill hidden" title="রিয়েল-টাইম কানেকশন"><span class="live-dot"></span><span class="live-txt">লাইভ</span></span>
         <select id="pageFilter" class="page-filter" title="পেজ বেছে নিন"></select>
         <button id="soundToggle" class="icon-btn" title="নতুন মেসেজ সাউন্ড চালু/বন্ধ" aria-label="সাউন্ড টগল"></button>
         <button id="logout" class="ghost">লগআউট</button>
@@ -165,6 +166,45 @@
         </div>
       </div>
     </section>
+  </div>
+
+  <!-- Quick Replies Manager Modal -->
+  <div id="qrModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Quick Replies ম্যানেজার">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>⚡ Quick Replies (সেভড টেমপ্লেট)</h3>
+        <button id="qrModalClose" class="icon-btn" type="button" aria-label="বন্ধ করুন">×</button>
+      </div>
+      <div class="modal-body qr-modal-body">
+        <form id="qrForm" class="qr-form">
+          <input type="hidden" id="qr-id" />
+          <div class="qr-form-row">
+            <div class="qr-field">
+              <label>শর্টকাট (যেমন: দাম)</label>
+              <div class="shortcut-input">
+                <span>/</span>
+                <input id="qr-shortcut" type="text" placeholder="দাম" autocomplete="off" />
+              </div>
+            </div>
+            <div class="qr-field">
+              <label>শিরোনাম</label>
+              <input id="qr-title" type="text" placeholder="প্রোডাক্টের দাম ও অফার" autocomplete="off" />
+            </div>
+          </div>
+          <div class="qr-field">
+            <label>মেসেজ টেক্সট</label>
+            <textarea id="qr-body" rows="3" placeholder="রেডিমেড উত্তর এখানে লিখুন..."></textarea>
+          </div>
+          <div class="qr-form-actions">
+            <button type="submit" id="qr-save" class="btn-primary">সেভ করুন</button>
+            <button type="button" id="qr-cancel" class="ghost hidden">বাতিল</button>
+            <span id="qrFormErr" class="err"></span>
+          </div>
+        </form>
+        <div class="qr-list-head">সেভ করা টেমপ্লেটসমূহ (চ্যাটে <code>/</code> লিখলেই চলে আসবে)</div>
+        <div id="qrList" class="qr-list"></div>
+      </div>
+    </div>
   </div>
 
   <!-- Image Lightbox -->

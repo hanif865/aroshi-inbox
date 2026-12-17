@@ -55,6 +55,15 @@ CREATE TABLE IF NOT EXISTS leads (
   created_at      TEXT,
   updated_at      TEXT
 );
+
+CREATE TABLE IF NOT EXISTS quick_replies (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  shortcut   TEXT UNIQUE NOT NULL,
+  title      TEXT,
+  body       TEXT NOT NULL,
+  created_at TEXT,
+  updated_at TEXT
+);
 `);
 
 // ---- migrate older (single-page) databases ----
@@ -174,6 +183,7 @@ export function getConversationsList(pageId) {
              ELSE 0
            END AS unread,
            (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS msg_count,
+           (SELECT MAX(created_time) FROM messages m WHERE m.conversation_id = c.id AND m.from_page = 0) AS last_customer_at,
            l.id      AS lead_id,
            l.phone   AS lead_phone,
            l.address AS lead_address,
@@ -328,6 +338,64 @@ export function listPagesPublic(activeOnly) {
     has_token: !!p.token,
     token_hint: maskToken(p.token),
   }));
+}
+
+// ---- quick replies ----
+const DEFAULT_QUICK_REPLIES = [
+  {
+    shortcut: 'সালাম',
+    title: 'স্বাগতম ও সালাম',
+    body: 'আসসালামু আলাইকুম! Aroshi Shop-এ যোগাযোগ করার জন্য ধন্যবাদ। কীভাবে আপনাকে সাহায্য করতে পারি?',
+  },
+  {
+    shortcut: 'ডেলিভারি',
+    title: 'ডেলিভারি চার্জ ও সময়',
+    body: 'ঢাকার ভেতরে ডেলিভারি চার্জ ৬০ টাকা (১-২ দিন) এবং ঢাকার বাইরে ১২০ টাকা (২-৩ দিন)। সম্পূর্ণ ক্যাশ অন ডেলিভারি সুবিধা রয়েছে।',
+  },
+  {
+    shortcut: 'অর্ডার',
+    title: 'অর্ডার কনফার্ম তথ্য',
+    body: 'অর্ডারটি কনফার্ম করতে অনুগ্রহ করে আপনার:\n১. পুরো নাম\n২. মোবাইল নম্বর\n৩. সম্পূর্ণ ঠিকানা\nপাঠিয়ে দিন।',
+  },
+];
+
+function seedDefaultQuickReplies() {
+  const n = db.prepare(`SELECT COUNT(*) AS n FROM quick_replies`).get().n;
+  if (n > 0) return;
+  const now = new Date().toISOString();
+  const ins = db.prepare(`
+    INSERT OR IGNORE INTO quick_replies (shortcut, title, body, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?)
+  `);
+  for (const r of DEFAULT_QUICK_REPLIES) {
+    ins.run(r.shortcut, r.title, r.body, now, now);
+  }
+}
+seedDefaultQuickReplies();
+
+export function listQuickReplies() {
+  return db.prepare(`SELECT id, shortcut, title, body, updated_at FROM quick_replies ORDER BY id ASC`).all();
+}
+
+export function saveQuickReply({ id, shortcut, title, body }) {
+  const sc = String(shortcut || '').trim().replace(/^\/+/, '');
+  const bd = String(body || '').trim();
+  const tt = String(title || '').trim() || sc;
+  if (!sc) throw new Error('শর্টকাট নাম দরকার (যেমন: দাম)');
+  if (!bd) throw new Error('মেসেজ টেক্সট দরকার');
+  const now = new Date().toISOString();
+  if (id) {
+    db.prepare(`UPDATE quick_replies SET shortcut = ?, title = ?, body = ?, updated_at = ? WHERE id = ?`)
+      .run(sc, tt, bd, now, Number(id));
+    return db.prepare(`SELECT id, shortcut, title, body, updated_at FROM quick_replies WHERE id = ?`).get(Number(id));
+  }
+  const info = db.prepare(`INSERT INTO quick_replies (shortcut, title, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`)
+    .run(sc, tt, bd, now, now);
+  return db.prepare(`SELECT id, shortcut, title, body, updated_at FROM quick_replies WHERE id = ?`).get(info.lastInsertRowid);
+}
+
+export function deleteQuickReply(id) {
+  db.prepare(`DELETE FROM quick_replies WHERE id = ?`).run(Number(id));
 }
 
 export default db;

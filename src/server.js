@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import cookieParser from 'cookie-parser';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -18,13 +19,20 @@ import {
   savePage,
   deletePage,
   countPages,
+  listQuickReplies,
+  saveQuickReply,
+  deleteQuickReply,
 } from './db.js';
-import { sendTextMessage, fetchConversationMessages, fetchMedia } from './graph.js';
+import { sendTextMessage, sendMediaMessage, fetchConversationMessages, fetchMedia } from './graph.js';
 import { storeMessages, startPoller } from './poller.js';
 import { getPages as bootstrapPages } from './config.js';
 import { makeToken, validToken, checkPassword, COOKIE_MAX_AGE } from './auth.js';
+import { registerSseClient, broadcast } from './events.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DB_PATH = process.env.DB_PATH || './data/inbox.db';
+const UPLOAD_DIR = path.join(path.dirname(path.resolve(DB_PATH)), 'uploads');
+fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 const app = express();
 app.use(express.json({ limit: '1mb' }));
 app.use(cookieParser());
@@ -69,6 +77,29 @@ app.delete('/api/pages/:id', needAuth, (req, res) => {
   res.json({ ok: true });
 });
 
+// ---- realtime SSE stream ----
+app.get('/api/events', needAuth, (req, res) => {
+  registerSseClient(req, res);
+});
+
+// ---- quick replies ----
+app.get('/api/quick-replies', needAuth, (req, res) => {
+  res.json(listQuickReplies());
+});
+app.post('/api/quick-replies', needAuth, (req, res) => {
+  try {
+    const item = saveQuickReply(req.body || {});
+    res.json({ ok: true, item });
+  } catch (e) {
+    const msg = /UNIQUE/i.test(e.message) ? 'এই শর্টকাটটি আগে থেকেই আছে' : e.message;
+    res.status(400).json({ error: msg });
+  }
+});
+app.delete('/api/quick-replies/:id', needAuth, (req, res) => {
+  deleteQuickReply(req.params.id);
+  res.json({ ok: true });
+});
+
 // ---- inbox ----
 app.get('/api/conversations', needAuth, (req, res) => {
   res.json(getConversationsList(req.query.page));
@@ -80,6 +111,7 @@ app.get('/api/conversations/:id/messages', needAuth, (req, res) => {
 
 app.post('/api/conversations/:id/read', needAuth, (req, res) => {
   markConversationRead(req.params.id);
+  broadcast('read', { conversation_id: req.params.id });
   res.json({ ok: true });
 });
 
@@ -105,10 +137,96 @@ app.post('/api/conversations/:id/send', needAuth, async (req, res) => {
     };
     insertMessageIfNew(msg);
     touchConversationOnSend(req.params.id, text, created_time);
+    broadcast('message', { conversation_id: req.params.id, page_id: conv.page_id, messages: [msg], incoming_count: 0 });
     res.json({ ok: true, result, message: msg });
   } catch (e) {
     res.status(400).json({ error: e.message });
   }
+});
+
+// Upload and send an image / video / audio / file attachment to a conversation
+app.post(
+  '/api/conversations/:id/send-media',
+  needAuth,
+  express.raw({ type: '*/*', limit: '15mb' }),
+  async (req, res) => {
+    try {
+      const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (!buf.length) return res.status(400).json({ error: 'কোনো ফাইল পাওয়া যায়নি' });
+      const conv = getConversation(req.params.id);
+      if (!conv || !conv.customer_id) return res.status(404).json({ error: 'কথোপকথন পাওয়া যায়নি' });
+      const page = getPageById(conv.page_id);
+      if (!page) return res.status(400).json({ error: 'এই পেজের টোকেন কনফিগার করা নেই' });
+
+      const mimeType = String(req.headers['x-file-type'] || req.headers['content-type'] || 'application/octet-stream').split(';')[0].trim();
+      let rawName = 'attachment';
+      try {
+        rawName = decodeURIComponent(String(req.headers['x-file-name'] || 'attachment'));
+      } catch {
+        rawName = 'attachment';
+      }
+      const ext = path.extname(rawName).replace(/[^a-zA-Z0-9.]/g, '').slice(0, 12) || (mimeType.startsWith('image/') ? '.png' : '');
+      const baseSafe = path.basename(rawName, path.extname(rawName)).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40) || 'file';
+      const uploadName = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}_${baseSafe}${ext}`;
+
+      const result = await sendMediaMessage(page, conv.customer_id, {
+        buffer: buf,
+        filename: baseSafe + ext,
+        mimeType,
+      });
+
+      // Persist local copy under data/uploads so the sent attachment renders immediately and never expires
+      fs.writeFileSync(path.join(UPLOAD_DIR, uploadName), buf);
+      const localUrl = '/api/uploads/' + encodeURIComponent(uploadName);
+
+      const attObj = {
+        mime_type: mimeType,
+        name: rawName,
+        local_url: localUrl,
+        ...(result.attType === 'image' ? { image_data: { url: localUrl } } : {}),
+        ...(result.attType === 'video' ? { video_data: { url: localUrl } } : {}),
+        file_url: localUrl,
+      };
+
+      const mid = result.message_id || 'local_media_' + Date.now();
+      const created_time = new Date().toISOString();
+      const previewLabel = result.attType === 'image' ? '[ছবি]' : result.attType === 'video' ? '[ভিডিও]' : result.attType === 'audio' ? '[ভয়েস]' : '[ফাইল]';
+
+      insertMessageIfNew({
+        mid,
+        conversation_id: req.params.id,
+        page_id: conv.page_id,
+        from_page: 1,
+        text: '',
+        attachments: JSON.stringify([attObj]),
+        created_time,
+      });
+      touchConversationOnSend(req.params.id, previewLabel, created_time);
+
+      const msg = {
+        mid,
+        conversation_id: req.params.id,
+        page_id: conv.page_id,
+        from_page: 1,
+        text: '',
+        attachments: [attObj],
+        created_time,
+      };
+      broadcast('message', { conversation_id: req.params.id, page_id: conv.page_id, messages: [msg], incoming_count: 0 });
+      res.json({ ok: true, result, message: msg });
+    } catch (e) {
+      res.status(400).json({ error: e.message });
+    }
+  }
+);
+
+app.get('/api/uploads/:name', needAuth, (req, res) => {
+  const safe = path.basename(req.params.name || '');
+  if (!safe || safe.includes('..')) return res.status(400).end();
+  const full = path.join(UPLOAD_DIR, safe);
+  if (!fs.existsSync(full)) return res.status(404).end();
+  res.setHeader('Cache-Control', 'private, max-age=604800');
+  res.sendFile(full);
 });
 
 app.post('/api/conversations/:id/backfill', needAuth, async (req, res) => {
@@ -132,6 +250,7 @@ app.get('/api/leads', needAuth, (req, res) => {
 
 app.patch('/api/leads/:id', needAuth, (req, res) => {
   updateLead(Number(req.params.id), req.body || {});
+  broadcast('lead', { id: Number(req.params.id) });
   res.json({ ok: true });
 });
 

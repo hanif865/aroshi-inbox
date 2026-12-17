@@ -1,5 +1,6 @@
 // Periodically pulls new messages from every configured page and stores them.
 import { fetchConversations } from './graph.js';
+import { broadcast } from './events.js';
 import {
   listPages,
   getConversation,
@@ -42,9 +43,10 @@ function previewOf(m) {
 }
 
 export function storeMessages(pageId, convId, msgs, opts = {}) {
-  const { trackUnread = false, lastReadAt = null, isNewConv = false } = opts;
+  const { trackUnread = false, lastReadAt = null, isNewConv = false, emitEvents = false } = opts;
   const sorted = msgs.slice().sort((a, b) => new Date(a.created_time) - new Date(b.created_time));
   let newIncoming = 0;
+  const insertedMsgs = [];
   for (const m of sorted) {
     const fromPage = m.from && m.from.id === pageId ? 1 : 0;
     const atts = m.attachments && m.attachments.data ? m.attachments.data : null;
@@ -57,6 +59,17 @@ export function storeMessages(pageId, convId, msgs, opts = {}) {
       attachments: atts ? JSON.stringify(atts) : null,
       created_time: m.created_time,
     });
+    if (inserted) {
+      insertedMsgs.push({
+        mid: m.id,
+        conversation_id: convId,
+        page_id: pageId,
+        from_page: fromPage,
+        text: m.message || '',
+        attachments: atts,
+        created_time: m.created_time,
+      });
+    }
     if (inserted && !fromPage) {
       const phone = extractPhone(m.message || '');
       if (phone) setLeadPhoneIfEmpty(convId, phone);
@@ -71,6 +84,14 @@ export function storeMessages(pageId, convId, msgs, opts = {}) {
   }
   if (trackUnread && newIncoming > 0) {
     incrementLocalUnread(convId, newIncoming);
+  }
+  if (emitEvents && insertedMsgs.length > 0) {
+    broadcast('message', {
+      conversation_id: convId,
+      page_id: pageId,
+      messages: insertedMsgs,
+      incoming_count: newIncoming,
+    });
   }
   return newIncoming;
 }
@@ -102,6 +123,7 @@ async function pollPage(page, hadExistingConvs) {
       trackUnread: shouldTrackUnread,
       lastReadAt: existing ? existing.last_read_at : null,
       isNewConv: !existing,
+      emitEvents: hadExistingConvs || !!existing,
     });
   }
   return convs.length;

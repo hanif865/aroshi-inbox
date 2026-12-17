@@ -62,6 +62,33 @@ export async function sendTextMessage(page, psid, text) {
   return data;
 }
 
+// Send an image / audio / video / file directly via multipart/form-data to Graph Send API.
+export async function sendMediaMessage(page, psid, { buffer, filename, mimeType }) {
+  if (!psid) throw new Error('কাস্টমার আইডি পাওয়া যায়নি।');
+  const mime = (mimeType || 'application/octet-stream').toLowerCase();
+  let attType = 'file';
+  if (mime.startsWith('image/')) attType = 'image';
+  else if (mime.startsWith('video/')) attType = 'video';
+  else if (mime.startsWith('audio/')) attType = 'audio';
+
+  const form = new FormData();
+  form.append('recipient', JSON.stringify({ id: psid }));
+  form.append('messaging_type', 'RESPONSE');
+  form.append('message', JSON.stringify({
+    attachment: { type: attType, payload: { is_reusable: true } },
+  }));
+  form.append('filedata', new Blob([buffer], { type: mime }), filename || 'upload');
+
+  const url = `${BASE}/${V}/${page.id}/messages?access_token=${encodeURIComponent(page.token)}`;
+  const res = await fetch(url, { method: 'POST', body: form });
+  let data;
+  try { data = await res.json(); } catch { data = {}; }
+  if (!res.ok || data.error) {
+    throw new Error((data.error && data.error.message) || 'ফাইল পাঠানো যায়নি।');
+  }
+  return { ...data, attType };
+}
+
 // Stream a remote media URL through our server (avoids CORS / referrer issues).
 export async function fetchMedia(u) {
   const res = await fetch(u);

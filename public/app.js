@@ -17,6 +17,8 @@ const SVG = {
   soundOn: `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`,
   soundOff: `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>`,
   close: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>`,
+  bolt: `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`,
+  attach: `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>`,
 };
 
 const STATUSES = [
@@ -51,6 +53,18 @@ const state = {
   drafts: {},
   soundEnabled: localStorage.getItem('aroshi_sound') !== '0',
   audioCtx: null,
+  // Super-fast chat features: SSE, Quick Replies, Media Upload, 24h Window
+  sse: null,
+  sseConnected: false,
+  windowTimer: null,
+  quickReplies: [],
+  qrPopupOpen: false,
+  qrMode: 'button', // 'button' | 'slash'
+  qrSlashStart: -1,
+  qrFiltered: [],
+  qrSelectedIdx: 0,
+  pendingFile: null,
+  pendingPreviewUrl: null,
 };
 
 function pageName(id) { return state.pageMap[id] || id || ''; }
@@ -193,6 +207,8 @@ function toBnDigits(n) {
 function showLogin() {
   clearInterval(state.listTimer);
   clearInterval(state.threadTimer);
+  clearInterval(state.windowTimer);
+  disconnectSSE();
   $('#app').classList.add('hidden');
   $('#login').classList.remove('hidden');
 }
@@ -200,8 +216,382 @@ function showLogin() {
 async function showApp() {
   $('#login').classList.add('hidden');
   $('#app').classList.remove('hidden');
-  await loadPages();
+  await Promise.all([loadPages(), loadQuickReplies()]);
   startInbox();
+  connectSSE();
+  clearInterval(state.windowTimer);
+  state.windowTimer = setInterval(() => {
+    if (state.activeConv) {
+      const active = state.conversations.find((c) => c.id === state.activeConv);
+      if (active) updateThreadHeader(active);
+    }
+  }, 60000);
+}
+
+// ---------- realtime SSE ----------
+function setLiveStatus(connected) {
+  state.sseConnected = connected;
+  const pill = $('#liveIndicator');
+  if (!pill) return;
+  pill.classList.remove('hidden');
+  pill.classList.toggle('offline', !connected);
+  const txt = pill.querySelector('.live-txt');
+  if (txt) txt.textContent = connected ? 'লাইভ' : 'সিঙ্ক হচ্ছে';
+  pill.title = connected ? 'রিয়েল-টাইম কানেকশন চালু আছে' : 'পুনঃসংযোগ হচ্ছে (পোলিং সচল)';
+}
+
+function disconnectSSE() {
+  if (state.sse) {
+    try { state.sse.close(); } catch {}
+    state.sse = null;
+  }
+  state.sseConnected = false;
+  const pill = $('#liveIndicator');
+  if (pill) pill.classList.add('hidden');
+}
+
+function connectSSE() {
+  if (typeof EventSource === 'undefined') return;
+  disconnectSSE();
+  try {
+    const es = new EventSource('/api/events');
+    state.sse = es;
+
+    es.addEventListener('connected', () => {
+      setLiveStatus(true);
+    });
+    es.onopen = () => {
+      setLiveStatus(true);
+    };
+    es.onerror = () => {
+      setLiveStatus(false);
+    };
+
+    es.addEventListener('message', (e) => {
+      let data;
+      try { data = JSON.parse(e.data); } catch { return; }
+      if (data.conversation_id && data.conversation_id === state.activeConv && Array.isArray(data.messages)) {
+        // Instantly append new messages with zero latency and zero scroll jump!
+        appendMessagesIncremental(data.messages, { animateNew: true });
+        const incoming = data.messages.filter((m) => !m.from_page);
+        if (incoming.length) {
+          const conv = state.conversations.find((c) => c.id === state.activeConv);
+          if (conv) {
+            const latestIn = incoming[incoming.length - 1];
+            if (!conv.last_customer_at || latestIn.created_time > conv.last_customer_at) {
+              conv.last_customer_at = latestIn.created_time;
+              updateThreadHeader(conv);
+            }
+          }
+        }
+      }
+      loadConversations();
+    });
+
+    es.addEventListener('read', () => {
+      loadConversations();
+    });
+
+    es.addEventListener('lead', () => {
+      loadConversations();
+      if (state.activeTab === 'orders') loadLeads();
+    });
+  } catch {
+    setLiveStatus(false);
+  }
+}
+
+// ---------- 24-hour messaging window helper ----------
+function compute24hWindow(conv) {
+  let lastCust = conv && conv.last_customer_at;
+  if (!lastCust && state.activeConv && conv && conv.id === state.activeConv && state.threadMsgs.length) {
+    for (let i = state.threadMsgs.length - 1; i >= 0; i--) {
+      if (!state.threadMsgs[i].from_page) {
+        lastCust = state.threadMsgs[i].created_time;
+        break;
+      }
+    }
+  }
+  if (!lastCust) return null;
+  const ts = new Date(lastCust).getTime();
+  if (isNaN(ts)) return null;
+  const leftMs = (ts + 24 * 3600 * 1000) - Date.now();
+  if (leftMs <= 0) {
+    return { status: 'expired', label: '২৪ ঘণ্টা পার' };
+  }
+  const totalMins = Math.floor(leftMs / 60000);
+  const hrs = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  const timeStr = hrs > 0
+    ? `${toBnDigits(hrs)} ঘঃ ${toBnDigits(mins)} মিঃ বাকি`
+    : `${toBnDigits(Math.max(1, mins))} মিঃ বাকি`;
+  return {
+    status: hrs < 4 ? 'warn' : 'ok',
+    label: timeStr,
+  };
+}
+
+// ---------- quick replies ----------
+async function loadQuickReplies() {
+  try {
+    const res = await api('/api/quick-replies');
+    state.quickReplies = await res.json();
+  } catch {
+    state.quickReplies = [];
+  }
+}
+
+function resetQrForm() {
+  $('#qr-id').value = '';
+  $('#qr-shortcut').value = '';
+  $('#qr-title').value = '';
+  $('#qr-body').value = '';
+  $('#qr-cancel').classList.add('hidden');
+  $('#qr-save').textContent = 'সেভ করুন';
+  $('#qrFormErr').textContent = '';
+}
+
+function renderQrManagerList() {
+  const box = $('#qrList');
+  if (!box) return;
+  box.innerHTML = '';
+  if (!state.quickReplies.length) {
+    box.appendChild(el('div', 'qr-popup-empty', 'এখনো কোনো টেমপ্লেট সেভ করা হয়নি।'));
+    return;
+  }
+  for (const r of state.quickReplies) {
+    const card = el('div', 'qr-card');
+    const main = el('div', 'qr-card-main');
+    const top = el('div', 'qr-popup-top');
+    top.appendChild(el('span', 'qr-shortcut-tag', '/' + r.shortcut));
+    top.appendChild(el('span', 'qr-item-title', r.title || r.shortcut));
+    main.appendChild(top);
+    main.appendChild(el('div', 'qr-card-body', r.body));
+
+    const acts = el('div', 'qr-card-acts');
+    const editBtn = el('button', 'ghost', 'এডিট');
+    editBtn.type = 'button';
+    editBtn.addEventListener('click', () => {
+      $('#qr-id').value = String(r.id);
+      $('#qr-shortcut').value = r.shortcut;
+      $('#qr-title').value = r.title || '';
+      $('#qr-body').value = r.body;
+      $('#qr-cancel').classList.remove('hidden');
+      $('#qr-save').textContent = 'আপডেট করুন';
+      $('#qrFormErr').textContent = '';
+      $('#qr-shortcut').focus();
+    });
+    const delBtn = el('button', 'ghost danger', 'মুছুন');
+    delBtn.type = 'button';
+    delBtn.addEventListener('click', async () => {
+      if (!confirm(`"/${r.shortcut}" টেমপ্লেটটি মুছে ফেলবেন?`)) return;
+      try { await api('/api/quick-replies/' + r.id, { method: 'DELETE' }); } catch {}
+      await loadQuickReplies();
+      renderQrManagerList();
+    });
+    acts.appendChild(editBtn);
+    acts.appendChild(delBtn);
+
+    card.appendChild(main);
+    card.appendChild(acts);
+    box.appendChild(card);
+  }
+}
+
+function openQrModal() {
+  closeQrPopup();
+  resetQrForm();
+  renderQrManagerList();
+  $('#qrModal').classList.remove('hidden');
+  $('#qr-shortcut').focus();
+}
+
+function closeQrModal() {
+  $('#qrModal').classList.add('hidden');
+}
+
+$('#qrModalClose').addEventListener('click', closeQrModal);
+$('#qrModal').addEventListener('click', (e) => {
+  if (e.target === $('#qrModal')) closeQrModal();
+});
+$('#qr-cancel').addEventListener('click', resetQrForm);
+
+$('#qrForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('#qrFormErr').textContent = '';
+  const body = {
+    id: $('#qr-id').value ? Number($('#qr-id').value) : undefined,
+    shortcut: $('#qr-shortcut').value.trim(),
+    title: $('#qr-title').value.trim(),
+    body: $('#qr-body').value.trim(),
+  };
+  if (!body.shortcut) { $('#qrFormErr').textContent = 'শর্টকাট দিন'; return; }
+  if (!body.body) { $('#qrFormErr').textContent = 'মেসেজ টেক্সট দিন'; return; }
+  const btn = $('#qr-save');
+  btn.disabled = true;
+  try {
+    const res = await api('/api/quick-replies', { method: 'POST', body: JSON.stringify(body) });
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({}));
+      $('#qrFormErr').textContent = d.error || 'সেভ করা যায়নি';
+      return;
+    }
+    resetQrForm();
+    await loadQuickReplies();
+    renderQrManagerList();
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+function closeQrPopup() {
+  state.qrPopupOpen = false;
+  state.qrSlashStart = -1;
+  state.qrFiltered = [];
+  const pop = $('#qrPopup');
+  if (pop) pop.classList.add('hidden');
+  const btn = $('#qrToggleBtn');
+  if (btn) btn.classList.remove('active');
+}
+
+function renderQrPopup(query, mode, slashStart) {
+  const pop = $('#qrPopup');
+  const listEl = $('#qrPopupList');
+  if (!pop || !listEl) return;
+
+  const q = (query || '').trim().toLowerCase();
+  const matches = state.quickReplies.filter((r) => {
+    if (!q) return true;
+    return (
+      (r.shortcut || '').toLowerCase().includes(q) ||
+      (r.title || '').toLowerCase().includes(q) ||
+      (r.body || '').toLowerCase().includes(q)
+    );
+  });
+
+  state.qrPopupOpen = true;
+  state.qrMode = mode;
+  state.qrSlashStart = slashStart;
+  state.qrFiltered = matches;
+  if (state.qrSelectedIdx >= matches.length) state.qrSelectedIdx = 0;
+
+  listEl.innerHTML = '';
+  if (!matches.length) {
+    listEl.appendChild(el('div', 'qr-popup-empty', q ? `"/${query}" নামে কোনো টেমপ্লেট নেই।` : 'কোনো টেমপ্লেট নেই — "ম্যানেজ করুন" থেকে যোগ করুন।'));
+  } else {
+    matches.forEach((r, idx) => {
+      const item = el('div', 'qr-popup-item' + (idx === state.qrSelectedIdx ? ' selected' : ''));
+      const top = el('div', 'qr-popup-top');
+      top.appendChild(el('span', 'qr-shortcut-tag', '/' + r.shortcut));
+      top.appendChild(el('span', 'qr-item-title', r.title || r.shortcut));
+      item.appendChild(top);
+      item.appendChild(el('div', 'qr-item-body', r.body));
+      item.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        applyQuickReply(r);
+      });
+      listEl.appendChild(item);
+    });
+  }
+
+  pop.classList.remove('hidden');
+  const btn = $('#qrToggleBtn');
+  if (btn) btn.classList.toggle('active', mode === 'button');
+}
+
+function applyQuickReply(r) {
+  const ta = $('#replyInput');
+  if (!ta || !r) return;
+  const val = ta.value;
+  if (state.qrMode === 'slash' && state.qrSlashStart >= 0) {
+    const caret = ta.selectionStart || val.length;
+    const before = val.slice(0, state.qrSlashStart);
+    const after = val.slice(caret);
+    ta.value = before + r.body + after;
+    const nextPos = before.length + r.body.length;
+    ta.setSelectionRange(nextPos, nextPos);
+  } else {
+    const sep = val && !/\s$/.test(val) ? '\n' : '';
+    ta.value = val + sep + r.body;
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+  }
+  closeQrPopup();
+  ta.dispatchEvent(new Event('input'));
+  ta.focus();
+}
+
+// ---------- pending file attachment helpers ----------
+function formatBytes(bytes) {
+  if (!bytes) return '';
+  if (bytes < 1024) return toBnDigits(bytes) + ' B';
+  if (bytes < 1024 * 1024) return toBnDigits((bytes / 1024).toFixed(1)) + ' KB';
+  return toBnDigits((bytes / (1024 * 1024)).toFixed(1)) + ' MB';
+}
+
+function clearPendingFile() {
+  if (state.pendingPreviewUrl) {
+    URL.revokeObjectURL(state.pendingPreviewUrl);
+    state.pendingPreviewUrl = null;
+  }
+  state.pendingFile = null;
+  const bar = $('#mediaPreviewBar');
+  if (bar) {
+    bar.innerHTML = '';
+    bar.classList.add('hidden');
+  }
+  const fi = $('#fileInput');
+  if (fi) fi.value = '';
+  syncSendButtonState();
+}
+
+function setPendingFile(file) {
+  if (!file) return;
+  if (file.size > 15 * 1024 * 1024) {
+    alert('ফাইলের সাইজ ১৫ MB-এর কম হতে হবে।');
+    return;
+  }
+  clearPendingFile();
+  state.pendingFile = file;
+
+  const bar = $('#mediaPreviewBar');
+  if (!bar) return;
+  bar.innerHTML = '';
+
+  if ((file.type || '').startsWith('image/')) {
+    const url = URL.createObjectURL(file);
+    state.pendingPreviewUrl = url;
+    const img = el('img', 'media-preview-thumb');
+    img.src = url;
+    img.alt = file.name || 'ছবি';
+    bar.appendChild(img);
+  } else {
+    const icon = el('div', 'media-preview-icon', (file.type || '').startsWith('video/') ? '🎬' : (file.type || '').startsWith('audio/') ? '🎵' : '📎');
+    bar.appendChild(icon);
+  }
+
+  const info = el('div', 'media-preview-info');
+  info.appendChild(el('div', 'media-preview-name', file.name || 'ফাইল'));
+  info.appendChild(el('div', 'media-preview-size', formatBytes(file.size) + ' • পাঠাতে Enter বা সেন্ড চাপুন'));
+  bar.appendChild(info);
+
+  const rm = el('button', 'icon-btn');
+  rm.type = 'button';
+  rm.title = 'বাতিল করুন';
+  rm.innerHTML = SVG.close;
+  rm.addEventListener('click', clearPendingFile);
+  bar.appendChild(rm);
+
+  bar.classList.remove('hidden');
+  syncSendButtonState();
+  const ta = $('#replyInput');
+  if (ta) ta.focus();
+}
+
+function syncSendButtonState() {
+  const sendBtn = $('#sendBtn');
+  const ta = $('#replyInput');
+  if (!sendBtn || !ta) return;
+  sendBtn.disabled = !ta.value.trim() && !state.pendingFile;
 }
 
 async function loadPages() {
@@ -280,7 +670,19 @@ $('#lightbox').addEventListener('click', (e) => {
   if (e.target === $('#lightbox')) closeLightbox();
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && !$('#lightbox').classList.contains('hidden')) closeLightbox();
+  if (e.key === 'Escape') {
+    if (!$('#lightbox').classList.contains('hidden')) closeLightbox();
+    else if (!$('#qrModal').classList.contains('hidden')) closeQrModal();
+    else if (state.qrPopupOpen) closeQrPopup();
+  }
+});
+document.addEventListener('click', (e) => {
+  if (!state.qrPopupOpen) return;
+  const pop = $('#qrPopup');
+  const btn = $('#qrToggleBtn');
+  if (pop && !pop.contains(e.target) && btn && !btn.contains(e.target) && e.target !== $('#replyInput')) {
+    closeQrPopup();
+  }
 });
 
 // ---------- pages / settings ----------
@@ -393,7 +795,12 @@ $('#convFilters').addEventListener('click', (e) => {
 function startInbox() {
   loadConversations();
   clearInterval(state.listTimer);
-  state.listTimer = setInterval(loadConversations, 5000);
+  // With SSE connected, keep a gentle 15s fallback sync; if offline, poll every 5s
+  state.listTimer = setInterval(() => {
+    if (!state.sseConnected || document.visibilityState === 'visible') {
+      loadConversations();
+    }
+  }, 15000);
 }
 
 function updateUnreadIndicators(list) {
@@ -610,12 +1017,43 @@ async function openThread(id) {
   clearInterval(state.threadTimer);
   state.threadTimer = setInterval(() => {
     if (state.activeConv === id) syncThreadMessages({ initial: false });
-  }, 4000);
+  }, 10000);
 }
 
 function buildThreadShell(conv) {
   const thread = $('#thread');
+  clearPendingFile();
+  closeQrPopup();
   thread.innerHTML = '';
+
+  // Drag-and-drop overlay for instant image/file drop
+  const dropOverlay = el('div', 'drop-overlay hidden');
+  dropOverlay.id = 'dropOverlay';
+  dropOverlay.innerHTML = `<div class="drop-overlay-box">📎 এখানে ছবি বা ফাইল ছেড়ে দিন</div>`;
+  thread.appendChild(dropOverlay);
+
+  let dragDepth = 0;
+  thread.ondragenter = (e) => {
+    if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
+    e.preventDefault();
+    dragDepth++;
+    dropOverlay.classList.remove('hidden');
+  };
+  thread.ondragover = (e) => {
+    if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
+    e.preventDefault();
+  };
+  thread.ondragleave = () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) dropOverlay.classList.add('hidden');
+  };
+  thread.ondrop = (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    dropOverlay.classList.add('hidden');
+    const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (file) setPendingFile(file);
+  };
 
   // Header
   const head = el('div', 'thread-head');
@@ -667,7 +1105,6 @@ function buildThreadShell(conv) {
   actions.appendChild(infoBtn);
   head.appendChild(actions);
   thread.appendChild(head);
-  updateThreadHeader(conv);
 
   // Messages wrapper + scroll container + floating jump-to-bottom button
   const wrap = el('div', 'msgs-wrap');
@@ -695,7 +1132,6 @@ function buildThreadShell(conv) {
         state.pendingNewCount = 0;
         markRead(state.activeConv);
       }
-      // Remove live divider once user scrolled down to read new messages
       if (state.liveUnreadDividerShown) {
         state.liveUnreadDividerShown = false;
       }
@@ -707,19 +1143,78 @@ function buildThreadShell(conv) {
   wrap.appendChild(scrollBtn);
   thread.appendChild(wrap);
 
+  // 24h expired notice banner (toggled dynamically by updateThreadHeader)
+  const winBanner = el('div', 'window-banner hidden');
+  winBanner.id = 'windowBanner';
+  winBanner.textContent = '⚠️ কাস্টমারের শেষ মেসেজের ২৪ ঘণ্টা পার হয়েছে — ফেসবুক সাধারণ মেসেজ আটকাতে পারে।';
+  thread.appendChild(winBanner);
+
+  // Composer Area (Quick Reply Popup + Media Preview + Composer Bar)
+  const compArea = el('div', 'composer-area');
+
+  // Floating Quick Replies Popup
+  const qrPop = el('div', 'qr-popup hidden');
+  qrPop.id = 'qrPopup';
+  const qrHead = el('div', 'qr-popup-head');
+  qrHead.appendChild(el('span', null, '⚡ Quick Replies (↑↓ বেছে নিন, Enter = বসান)'));
+  const qrManage = el('button', 'qr-popup-manage', 'ম্যানেজ করুন');
+  qrManage.type = 'button';
+  qrManage.addEventListener('mousedown', (e) => { e.preventDefault(); openQrModal(); });
+  qrHead.appendChild(qrManage);
+  const qrPopList = el('div', 'qr-popup-list');
+  qrPopList.id = 'qrPopupList';
+  qrPop.appendChild(qrHead);
+  qrPop.appendChild(qrPopList);
+  compArea.appendChild(qrPop);
+
+  // Pending Media Preview Bar
+  const previewBar = el('div', 'media-preview-bar hidden');
+  previewBar.id = 'mediaPreviewBar';
+  compArea.appendChild(previewBar);
+
   // Composer (never destroyed during polling!)
   const comp = el('div', 'composer');
+
+  const fileInput = el('input');
+  fileInput.type = 'file';
+  fileInput.id = 'fileInput';
+  fileInput.className = 'hidden';
+  fileInput.accept = 'image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.zip';
+  fileInput.addEventListener('change', () => {
+    const f = fileInput.files && fileInput.files[0];
+    if (f) setPendingFile(f);
+  });
+
+  const attachBtn = el('button', 'composer-tool-btn');
+  attachBtn.type = 'button';
+  attachBtn.title = 'ছবি বা ফাইল পাঠান (অথবা পেস্ট/ড্র্যাগ করুন)';
+  attachBtn.innerHTML = SVG.attach;
+  attachBtn.addEventListener('click', () => fileInput.click());
+
+  const qrBtn = el('button', 'composer-tool-btn');
+  qrBtn.type = 'button';
+  qrBtn.id = 'qrToggleBtn';
+  qrBtn.title = 'Quick Replies / রেডিমেড উত্তর (অথবা / লিখুন)';
+  qrBtn.innerHTML = SVG.bolt;
+  qrBtn.addEventListener('click', () => {
+    if (state.qrPopupOpen && state.qrMode === 'button') closeQrPopup();
+    else {
+      state.qrSelectedIdx = 0;
+      renderQrPopup('', 'button', -1);
+    }
+  });
+
   const ta = el('textarea');
   ta.id = 'replyInput';
   ta.rows = 1;
-  ta.placeholder = 'মেসেজ লিখুন... (Enter = পাঠান, Shift+Enter = নতুন লাইন)';
+  ta.placeholder = 'মেসেজ লিখুন... (/ = কুইক রিপ্লাই, ছবি পেস্ট করুন)';
   ta.value = state.drafts[conv.id] || '';
 
   const sendBtn = el('button', 'send-btn');
+  sendBtn.id = 'sendBtn';
   sendBtn.type = 'button';
   sendBtn.title = 'পাঠান';
   sendBtn.innerHTML = SVG.send;
-  sendBtn.disabled = !ta.value.trim();
 
   const resizeTa = () => {
     ta.style.height = 'auto';
@@ -727,54 +1222,152 @@ function buildThreadShell(conv) {
   };
   resizeTa();
 
+  // Check if user is typing a /shortcut token
+  const checkSlashTrigger = () => {
+    const pos = ta.selectionStart || 0;
+    const before = ta.value.slice(0, pos);
+    const m = before.match(/(?:^|\s)\/([^\s]*)$/);
+    if (m) {
+      const slashStart = before.lastIndexOf('/');
+      state.qrSelectedIdx = 0;
+      renderQrPopup(m[1], 'slash', slashStart);
+    } else if (state.qrPopupOpen && state.qrMode === 'slash') {
+      closeQrPopup();
+    }
+  };
+
   ta.addEventListener('input', () => {
     if (state.activeConv) state.drafts[state.activeConv] = ta.value;
-    sendBtn.disabled = !ta.value.trim();
+    syncSendButtonState();
     resizeTa();
+    checkSlashTrigger();
+  });
+
+  ta.addEventListener('paste', (e) => {
+    const items = e.clipboardData && e.clipboardData.items;
+    if (!items) return;
+    for (const item of items) {
+      if (item.kind === 'file') {
+        const file = item.getAsFile();
+        if (file) {
+          e.preventDefault();
+          setPendingFile(file);
+          break;
+        }
+      }
+    }
+  });
+
+  ta.addEventListener('blur', () => {
+    setTimeout(() => {
+      if (state.qrPopupOpen && state.qrMode === 'slash') closeQrPopup();
+    }, 150);
   });
 
   const doSend = async () => {
     const id = state.activeConv;
     const text = ta.value.trim();
-    if (!id || !text) return;
+    const file = state.pendingFile;
+    if (!id || (!text && !file)) return;
+
+    closeQrPopup();
     sendBtn.disabled = true;
     try {
-      const res = await api('/api/conversations/' + encodeURIComponent(id) + '/send', {
-        method: 'POST',
-        body: JSON.stringify({ text }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok) {
-        ta.value = '';
-        state.drafts[id] = '';
-        resizeTa();
-        // Append sent message immediately without waiting for poll
+      // 1. If a media file is attached, upload & send it first
+      if (file) {
+        const res = await fetch('/api/conversations/' + encodeURIComponent(id) + '/send-media', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'X-File-Type': file.type || 'application/octet-stream',
+            'X-File-Name': encodeURIComponent(file.name || 'attachment'),
+          },
+          body: file,
+        });
+        if (res.status === 401) { showLogin(); return; }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          alert('ফাইল পাঠানো যায়নি: ' + (data.error || 'অজানা ত্রুটি'));
+          return;
+        }
+        clearPendingFile();
         if (data.message && state.activeConv === id) {
           appendMessagesIncremental([data.message], { forceScrollBottom: true, animateNew: true });
-        } else {
-          await syncThreadMessages({ initial: false, forceScrollBottom: true });
         }
-        loadConversations();
-      } else {
-        alert('পাঠানো যায়নি: ' + (data.error || 'অজানা ত্রুটি'));
       }
+
+      // 2. If text (or caption) is present, send text message
+      if (text) {
+        const res = await api('/api/conversations/' + encodeURIComponent(id) + '/send', {
+          method: 'POST',
+          body: JSON.stringify({ text }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          ta.value = '';
+          state.drafts[id] = '';
+          resizeTa();
+          if (data.message && state.activeConv === id) {
+            appendMessagesIncremental([data.message], { forceScrollBottom: true, animateNew: true });
+          } else {
+            await syncThreadMessages({ initial: false, forceScrollBottom: true });
+          }
+        } else {
+          alert('পাঠানো যায়নি: ' + (data.error || 'অজানা ত্রুটি'));
+        }
+      }
+      loadConversations();
     } finally {
-      sendBtn.disabled = !ta.value.trim();
+      syncSendButtonState();
       ta.focus();
     }
   };
 
   sendBtn.addEventListener('click', doSend);
   ta.addEventListener('keydown', (e) => {
+    if (state.qrPopupOpen && state.qrFiltered.length) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        state.qrSelectedIdx = (state.qrSelectedIdx + 1) % state.qrFiltered.length;
+        renderQrPopup(
+          state.qrMode === 'slash' ? ta.value.slice(state.qrSlashStart + 1, ta.selectionStart) : '',
+          state.qrMode,
+          state.qrSlashStart
+        );
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        state.qrSelectedIdx = (state.qrSelectedIdx - 1 + state.qrFiltered.length) % state.qrFiltered.length;
+        renderQrPopup(
+          state.qrMode === 'slash' ? ta.value.slice(state.qrSlashStart + 1, ta.selectionStart) : '',
+          state.qrMode,
+          state.qrSlashStart
+        );
+        return;
+      }
+      if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+        e.preventDefault();
+        applyQuickReply(state.qrFiltered[state.qrSelectedIdx]);
+        return;
+      }
+    }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       doSend();
     }
   });
 
+  comp.appendChild(fileInput);
+  comp.appendChild(attachBtn);
+  comp.appendChild(qrBtn);
   comp.appendChild(ta);
   comp.appendChild(sendBtn);
-  thread.appendChild(comp);
+  compArea.appendChild(comp);
+  thread.appendChild(compArea);
+
+  syncSendButtonState();
+  updateThreadHeader(conv);
 }
 
 function updateThreadHeader(conv) {
@@ -811,12 +1404,33 @@ function updateThreadHeader(conv) {
   if (conv.lead_status && conv.lead_status !== 'new') {
     sub.appendChild(el('span', 'pill status ' + conv.lead_status, STATUS_LABELS[conv.lead_status] || conv.lead_status));
   }
+
+  // 24-hour messaging window pill
+  const win = compute24hWindow(conv);
+  if (win) {
+    const icon = win.status === 'ok' ? '🟢' : win.status === 'warn' ? '🟡' : '🔴';
+    const wp = el('span', 'window-pill ' + win.status, `${icon} ${win.label}`);
+    wp.title = win.status === 'expired'
+      ? 'কাস্টমারের শেষ মেসেজের ২৪ ঘণ্টা পার হয়ে গেছে'
+      : 'ফেসবুকের ২৪-ঘণ্টা ফ্রি-রিপ্লাই উইন্ডো';
+    sub.appendChild(wp);
+  }
+
+  const winBanner = $('#windowBanner');
+  if (winBanner) {
+    winBanner.classList.toggle('hidden', !(win && win.status === 'expired'));
+  }
+
   meta.appendChild(sub);
   identity.appendChild(meta);
 }
 
 // ---------- rendering messages (zero-jump diffing) ----------
-function mediaUrl(u) { return '/api/media?u=' + encodeURIComponent(u); }
+function mediaUrl(u) {
+  if (!u) return '';
+  if (u.startsWith('/api/')) return u;
+  return '/api/media?u=' + encodeURIComponent(u);
+}
 
 function appendLinkifiedText(parent, text) {
   const urlRe = /(https?:\/\/[^\s<]+)/g;
@@ -1050,6 +1664,8 @@ async function syncThreadMessages({ initial = false, initialUnreadCount = 0, for
 
   if (initial || state.renderedMids.size === 0) {
     renderFullMessageList(msgs, initialUnreadCount);
+    const active = state.conversations.find((c) => c.id === id);
+    if (active) updateThreadHeader(active);
     // Land cleanly at bottom so newest messages are immediately readable
     scrollThreadBottom(false);
     requestAnimationFrame(() => scrollThreadBottom(false));
