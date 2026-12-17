@@ -40,6 +40,39 @@ export async function fetchConversationMessages(page, convId, limit = 100) {
   return data.data || [];
 }
 
+// Follow paging.next until the list is exhausted (full history). Returns all rows.
+async function graphGetAll(firstUrl, { cap = 200000, maxPages = 5000 } = {}) {
+  let url = firstUrl;
+  const out = [];
+  let pages = 0;
+  while (url && out.length < cap && pages < maxPages) {
+    pages++;
+    const data = await graphGet(url);
+    if (Array.isArray(data.data)) out.push(...data.data);
+    url = (data.paging && data.paging.next) ? data.paging.next : null;
+  }
+  return out;
+}
+
+// EVERY conversation (metadata only) for a page — paginated to the very first one.
+export async function fetchAllConversations(page, pageSize = 100) {
+  const fields = 'participants,updated_time,unread_count,message_count';
+  const url =
+    `${BASE}/${V}/${page.id}/conversations` +
+    `?platform=messenger&fields=${encodeURIComponent(fields)}` +
+    `&limit=${pageSize}&access_token=${encodeURIComponent(page.token)}`;
+  return graphGetAll(url);
+}
+
+// EVERY message for one conversation — paginated to the very first message.
+export async function fetchAllConversationMessages(page, convId, pageSize = 100) {
+  const url =
+    `${BASE}/${V}/${encodeURIComponent(convId)}/messages` +
+    `?fields=${encodeURIComponent(MSG_FIELDS)}` +
+    `&limit=${pageSize}&access_token=${encodeURIComponent(page.token)}`;
+  return graphGetAll(url);
+}
+
 // Send a plain-text message to a customer PSID from a specific page.
 export async function sendTextMessage(page, psid, text) {
   if (!psid) throw new Error('কাস্টমার আইডি পাওয়া যায়নি।');

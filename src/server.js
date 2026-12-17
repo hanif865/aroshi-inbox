@@ -35,7 +35,7 @@ import {
   listChannelAiConfigs,
   saveChannelAiConfig,
 } from './db.js';
-import { sendTextMessage, sendMediaMessage, fetchConversationMessages, fetchMedia } from './graph.js';
+import { sendTextMessage, sendMediaMessage, fetchConversationMessages, fetchMedia, fetchAllConversations, fetchAllConversationMessages } from './graph.js';
 import { storeMessages, startPoller } from './poller.js';
 import {
   cancelAllPendingAi,
@@ -431,6 +431,77 @@ app.post('/api/conversations/:id/backfill', needAuth, async (req, res) => {
     res.json({ ok: true, count: msgs.length });
   } catch (e) {
     res.status(400).json({ error: e.message });
+  }
+});
+
+// ---- full export: every conversation (from the very first message) as one JSON ----
+// GET /api/export/conversations.json           → all active Messenger pages
+// GET /api/export/conversations.json?page=<id> → only that page
+app.get('/api/export/conversations.json', needAuth, async (req, res) => {
+  try {
+    const onlyPage = String(req.query.page || '').trim();
+    const pubs = listPagesPublic(true).filter((p) => !onlyPage || String(p.id) === onlyPage);
+    if (!pubs.length) return res.status(404).json({ error: 'কোনো সক্রিয় Messenger পেজ পাওয়া যায়নি' });
+
+    const pagesOut = [];
+    let totalConvs = 0;
+    let totalMsgs = 0;
+
+    for (const pub of pubs) {
+      const page = getPageById(pub.id);
+      if (!page || !page.token) {
+        pagesOut.push({ page_id: pub.id, page_name: pub.name, error: 'এই পেজের টোকেন কনফিগার করা নেই', conversations: [] });
+        continue;
+      }
+      try {
+        const convs = await fetchAllConversations(page);
+        const conversations = [];
+        for (const c of convs) {
+          let messages = [];
+          let msgError = null;
+          try {
+            messages = await fetchAllConversationMessages(page, c.id);
+            messages.reverse(); // Graph returns newest-first → make chronological (oldest first)
+          } catch (e) {
+            msgError = e.message;
+          }
+          totalMsgs += messages.length;
+          conversations.push({
+            id: c.id,
+            participants: (c.participants && c.participants.data) || [],
+            updated_time: c.updated_time || null,
+            unread_count: c.unread_count ?? null,
+            message_count: c.message_count ?? null,
+            messages,
+            ...(msgError ? { message_fetch_error: msgError } : {}),
+          });
+        }
+        totalConvs += conversations.length;
+        pagesOut.push({
+          page_id: page.id,
+          page_name: page.name,
+          conversation_count: conversations.length,
+          conversations,
+        });
+      } catch (e) {
+        pagesOut.push({ page_id: page.id, page_name: page.name, error: e.message, conversations: [] });
+      }
+    }
+
+    const out = {
+      exported_at: new Date().toISOString(),
+      source: 'facebook_graph_api',
+      page_count: pagesOut.length,
+      conversation_count: totalConvs,
+      message_count: totalMsgs,
+      pages: pagesOut,
+    };
+    const stamp = new Date().toISOString().slice(0, 10);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="conversations-${stamp}.json"`);
+    res.send(JSON.stringify(out, null, 2));
+  } catch (e) {
+    res.status(500).json({ error: e.message });
   }
 });
 
