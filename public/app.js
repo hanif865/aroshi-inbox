@@ -2394,6 +2394,21 @@ function renderInfoDrawer(conv) {
 $('#statusFilter').addEventListener('change', loadLeads);
 $('#refreshLeads').addEventListener('click', loadLeads);
 
+// Full conversation export (all history). Slow — give the user feedback while it runs.
+const exportConvosBtn = $('#exportConvos');
+if (exportConvosBtn) {
+  exportConvosBtn.addEventListener('click', () => {
+    if (exportConvosBtn.dataset.busy === '1') return;
+    const label = exportConvosBtn.textContent;
+    exportConvosBtn.dataset.busy = '1';
+    exportConvosBtn.textContent = '⏳ তৈরি হচ্ছে… একটু সময় লাগবে';
+    setTimeout(() => {
+      exportConvosBtn.textContent = label;
+      exportConvosBtn.dataset.busy = '';
+    }, 10000);
+  });
+}
+
 async function loadOrdersSilently() { try { await loadLeads(); } catch {} }
 
 async function loadLeads() {
