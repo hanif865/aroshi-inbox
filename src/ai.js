@@ -158,7 +158,8 @@ function classifyConversation(conv, lead, history) {
   const latest = latestCustomerText(history);
   const status = (lead && lead.status ? String(lead.status).toLowerCase() : '');
   const hasPhone = !!(lead && lead.phone && String(lead.phone).trim());
-  const oldCustomer = ['done', 'cancelled', 'confirmed', 'contacted'].includes(status) || hasPhone || POST_PURCHASE_RE.test(latest);
+  const hasOrder = !!(lead && (lead.order_id || lead.crm_status));
+  const oldCustomer = ['done', 'cancelled', 'confirmed', 'contacted'].includes(status) || hasPhone || hasOrder || POST_PURCHASE_RE.test(latest);
   const complaint = oldCustomer && COMPLAINT_RE.test(latest);
   let tier;
   if (complaint) tier = 'complaint';
@@ -276,12 +277,28 @@ async function sendReply(freshConv, text) {
   return result;
 }
 
+// Maps a CRM order status to a short Bengali phrase the bot can speak from.
+function crmStatusText(raw) {
+  const s = String(raw || '').toLowerCase();
+  if (!s) return '';
+  if (/(cancel|return|refund|ফেরত|বাতিল)/.test(s)) return 'অর্ডার বাতিল/ফেরত হয়েছে।';
+  if (/(deliver|done|complete)/.test(s)) return 'অর্ডার ডেলিভার হয়ে গেছে।';
+  if (/(assigned_for_delivery|out_for_delivery|out-for)/.test(s)) return 'অর্ডার আজ ডেলিভারির জন্য বের হয়েছে।';
+  if (/(ship|transit|courier|dispatch)/.test(s)) return 'অর্ডার কুরিয়ারে পাঠানো হয়েছে, পথে আছে।';
+  if (/(confirm|pack)/.test(s)) return 'অর্ডার কনফার্ম হয়েছে, প্যাকিং/প্রসেসিং চলছে।';
+  if (/(created|updated|processing|pending)/.test(s)) return 'অর্ডার সিস্টেমে নেওয়া হয়েছে, প্রসেসিং চলছে।';
+  return 'অর্ডার স্ট্যাটাস: ' + raw;
+}
+
 // Decides sales vs support mode from the lead/order record + the latest customer message.
 function buildOrderContext(conv, lead, history) {
   const status = (lead && lead.status ? String(lead.status).toLowerCase() : '');
   const hasPhone = !!(lead && lead.phone && String(lead.phone).trim());
   const hasAddress = !!(lead && lead.address && String(lead.address).trim());
   const postPurchaseMsg = POST_PURCHASE_RE.test(latestCustomerText(history));
+  const orderId = lead && lead.order_id ? String(lead.order_id).trim() : '';
+  const crmStage = crmStatusText(lead && lead.crm_status);
+  const hasOrder = !!(orderId || crmStage);
 
   let stageText;
   let support = false;
@@ -289,6 +306,7 @@ function buildOrderContext(conv, lead, history) {
   else if (status === 'cancelled') { stageText = 'এই কাস্টমারের আগের অর্ডার বাতিল হয়েছিল।'; support = true; }
   else if (status === 'confirmed') { stageText = 'এই কাস্টমারের অর্ডার আগেই কনফার্ম করা আছে।'; support = true; }
   else if (status === 'contacted') { stageText = 'এই কাস্টমারকে আগে কল করা হয়েছে, অর্ডার প্রসেসে আছে।'; support = true; }
+  else if (hasOrder) { stageText = 'এই কাস্টমারের আগের অর্ডার আছে — পুরাতন কাস্টমার।'; support = true; }
   else if (hasPhone) { stageText = 'এই কাস্টমার আগেই ফোন নম্বর দিয়েছে, অর্ডার প্রসেসে আছে।'; support = true; }
   else if (postPurchaseMsg) { stageText = 'কাস্টমারের মেসেজ অনুযায়ী সে আগে থেকেই অর্ডার/ডেলিভারি সংক্রান্ত কথা বলছে (পুরাতন কাস্টমার হতে পারে)।'; support = true; }
   else { stageText = 'এই কাস্টমার নতুন — এখনো ফোন/অর্ডার নেওয়া হয়নি।'; support = false; }
@@ -297,6 +315,17 @@ function buildOrderContext(conv, lead, history) {
   lines.push('- মোড: ' + (support
     ? 'সাপোর্ট (নতুন করে বিক্রি বা ফোন/অর্ডার চাইবে না — শুধু সাহায্য/হ্যান্ডওভার)'
     : 'নতুন বিক্রি (নরমভাবে দরকার বুঝে ফোন নম্বর নেওয়ার চেষ্টা)'));
+  // Old-customer order knowledge — the most important thing to read before replying.
+  if (crmStage) lines.push('- 📦 ' + crmStage + ' এই তথ্য জেনেই উত্তর দাও; ডেলিভারি/স্ট্যাটাস জিজ্ঞেস করলে এই অবস্থা অনুযায়ী আশ্বস্ত করো, বানিয়ে কিছু বলো না।');
+  if (orderId) {
+    const amt = (lead && lead.crm_amount != null && lead.crm_amount !== '') ? (' / মোট ' + lead.crm_amount + '৳') : '';
+    lines.push('- অর্ডার আইডি: ' + orderId + amt);
+  }
+  const items = [];
+  if (lead && lead.qty) items.push(String(lead.qty) + ' পিস');
+  if (lead && lead.size) items.push('সাইজ ' + lead.size);
+  if (lead && lead.color) items.push('রঙ ' + lead.color);
+  if (items.length) lines.push('- অর্ডার বিবরণ: ' + items.join(', '));
   if (hasPhone) lines.push('- ফোন অলরেডি নেওয়া আছে — আর ফোন চাইবে না।');
   if (hasAddress) lines.push('- ঠিকানাও নেওয়া আছে।');
   if (postPurchaseMsg) lines.push('- ⚠️ কাস্টমারের শেষ মেসেজ পোস্ট-পারচেজ/সাপোর্ট সংক্রান্ত — বিক্রির কথা তুলবে না।');
