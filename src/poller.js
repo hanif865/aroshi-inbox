@@ -1,5 +1,5 @@
 // Periodically pulls new messages from every configured page and stores them.
-import { fetchConversations } from './graph.js';
+import { fetchConversations, fetchConversationByUser } from './graph.js';
 import { broadcast } from './events.js';
 import { scheduleAiReply } from './ai.js';
 import { maybeAutoSyncLead } from './crm.js';
@@ -49,6 +49,7 @@ export function storeMessages(pageId, convId, msgs, opts = {}) {
   const { trackUnread = false, lastReadAt = null, isNewConv = false, emitEvents = false } = opts;
   const sorted = msgs.slice().sort((a, b) => new Date(a.created_time) - new Date(b.created_time));
   let newIncoming = 0;
+  let newFromPage = 0;
   const insertedMsgs = [];
   for (const m of sorted) {
     const fromPage = m.from && m.from.id === pageId ? 1 : 0;
@@ -63,6 +64,7 @@ export function storeMessages(pageId, convId, msgs, opts = {}) {
       created_time: m.created_time,
     });
     if (inserted) {
+      if (fromPage) newFromPage++;
       insertedMsgs.push({
         mid: m.id,
         conversation_id: convId,
@@ -109,7 +111,40 @@ export function storeMessages(pageId, convId, msgs, opts = {}) {
       scheduleAiReply(convId);
     }
   }
-  return newIncoming;
+  return { newIncoming, newFromPage };
+}
+
+// Real-time path for the webhook: resolve + sync ONE conversation (the thread
+// this page has with `psid`) via the same storage pipeline polling uses. Returns
+// { convId, newIncoming, newFromPage, customerName } or null if the thread isn't found.
+export async function syncOneConversation(page, psid, msgLimit = 25) {
+  const c = await fetchConversationByUser(page, psid, msgLimit);
+  if (!c) return null;
+  const existing = getConversation(c.id);
+  const parts = (c.participants && c.participants.data) || [];
+  const cust = parts.find((p) => p.id !== page.id) || {};
+  const msgs = (c.messages && c.messages.data) || [];
+  const sorted = msgs.slice().sort((a, b) => new Date(a.created_time) - new Date(b.created_time));
+  const last = sorted[sorted.length - 1];
+
+  upsertConversation({
+    id: c.id,
+    page_id: page.id,
+    customer_id: cust.id || psid,
+    customer_name: cust.name || cust.id || 'Unknown',
+    last_message_at: c.updated_time,
+    last_message_text: previewOf(last),
+    last_from_page: last && last.from && last.from.id === page.id ? 1 : 0,
+    unread: c.unread_count || 0,
+  });
+  upsertLead({ conversation_id: c.id, page_id: page.id, customer_id: cust.id || psid, customer_name: cust.name || '' });
+  const { newIncoming, newFromPage } = storeMessages(page.id, c.id, msgs, {
+    trackUnread: true,
+    lastReadAt: existing ? existing.last_read_at : null,
+    isNewConv: !existing,
+    emitEvents: true,
+  });
+  return { convId: c.id, newIncoming, newFromPage, customerName: cust.name || '' };
 }
 
 async function pollPage(page, hadExistingConvs) {

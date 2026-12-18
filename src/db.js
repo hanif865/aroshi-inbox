@@ -169,6 +169,10 @@ ensureColumn('conversations', 'nudge_count', 'INTEGER DEFAULT 0');
 // Smart reply tiers: debounce/quiet-gap delay (seconds) per priority tier.
 ensureColumn('ai_settings', 'reply_delay_new', 'INTEGER DEFAULT 12');   // new customer, no phone yet (high priority)
 ensureColumn('ai_settings', 'reply_delay_low', 'INTEGER DEFAULT 75');   // phone given / returning customer (de-prioritised ~10%)
+// Messenger webhook: verify token for the subscription handshake (shown to the user
+// to paste into Meta), and an optional app secret to validate payload signatures.
+ensureColumn('ai_settings', 'webhook_verify_token', 'TEXT');
+ensureColumn('ai_settings', 'webhook_app_secret', 'TEXT');
 db.exec(`CREATE INDEX IF NOT EXISTS idx_conv_page ON conversations(page_id, last_message_at)`);
 db.exec(`UPDATE conversations SET channel = 'messenger' WHERE channel IS NULL OR channel = ''`);
 db.exec(`UPDATE leads SET channel = 'messenger' WHERE channel IS NULL OR channel = ''`);
@@ -650,6 +654,18 @@ export function getAiSettingsRaw() {
   return db.prepare(`SELECT * FROM ai_settings WHERE id = 1`).get();
 }
 
+// Messenger webhook config. The verify token is created on first use so the user
+// always has one to paste into Meta; the app secret is optional (enables signature checks).
+export function getWebhookConfig() {
+  const s = getAiSettingsRaw();
+  let token = s.webhook_verify_token;
+  if (!token) {
+    token = process.env.WEBHOOK_VERIFY_TOKEN || crypto.randomBytes(16).toString('hex');
+    db.prepare(`UPDATE ai_settings SET webhook_verify_token = ? WHERE id = 1`).run(token);
+  }
+  return { verifyToken: token, appSecret: s.webhook_app_secret || '' };
+}
+
 export function getAiSettingsPublic() {
   const s = getAiSettingsRaw();
   return {
@@ -667,6 +683,9 @@ export function getAiSettingsPublic() {
     reply_delay_new: Number(s.reply_delay_new ?? 12),
     reply_delay_low: Number(s.reply_delay_low ?? 75),
     referral_secret: s.referral_secret || '',
+    webhook_verify_token: getWebhookConfig().verifyToken,
+    has_webhook_secret: !!s.webhook_app_secret,
+    webhook_secret_hint: maskToken(s.webhook_app_secret),
   };
 }
 
@@ -687,17 +706,25 @@ export function saveAiSettings(fields = {}) {
   const debounceSeconds = fields.debounce_seconds !== undefined ? Math.max(1, Math.min(30, Number(fields.debounce_seconds) || 4)) : cur.debounce_seconds;
   const replyDelayNew = fields.reply_delay_new !== undefined ? Math.max(1, Math.min(120, Number(fields.reply_delay_new) || 12)) : (cur.reply_delay_new ?? 12);
   const replyDelayLow = fields.reply_delay_low !== undefined ? Math.max(5, Math.min(600, Number(fields.reply_delay_low) || 75)) : (cur.reply_delay_low ?? 75);
+  const webhookSecret = fields.webhook_app_secret && String(fields.webhook_app_secret).trim()
+    ? String(fields.webhook_app_secret).trim()
+    : (fields.clear_webhook_secret ? '' : (cur.webhook_app_secret || ''));
+  const webhookToken = fields.regenerate_webhook_token
+    ? crypto.randomBytes(16).toString('hex')
+    : (cur.webhook_verify_token || '');
 
   db.prepare(`
     UPDATE ai_settings
     SET enabled = ?, provider = ?, gemini_api_key = ?, gemini_model = ?,
         openai_api_key = ?, openai_model = ?, system_prompt = ?,
-        handover_minutes = ?, debounce_seconds = ?, reply_delay_new = ?, reply_delay_low = ?, updated_at = ?
+        handover_minutes = ?, debounce_seconds = ?, reply_delay_new = ?, reply_delay_low = ?,
+        webhook_app_secret = ?, webhook_verify_token = ?, updated_at = ?
     WHERE id = 1
   `).run(
     enabled, provider, geminiKey, geminiModel,
     openaiKey, openaiModel, systemPrompt,
-    handoverMinutes, debounceSeconds, replyDelayNew, replyDelayLow, new Date().toISOString()
+    handoverMinutes, debounceSeconds, replyDelayNew, replyDelayLow,
+    webhookSecret, webhookToken, new Date().toISOString()
   );
   return getAiSettingsPublic();
 }

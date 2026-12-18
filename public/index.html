@@ -375,6 +375,21 @@
           </div>
 
           <div class="channel-section">
+            <h3 style="margin:0 0 8px">🔗 রিয়েল-টাইম Messenger Webhook</h3>
+            <p class="muted small" style="margin:0 0 10px">Meta App → Messenger → Webhooks-এ নিচের Callback URL ও Verify Token বসান, তারপর পেজটিকে <code>messages, messaging_postbacks, message_echoes, messaging_referrals</code> ফিল্ডে সাবস্ক্রাইব করুন। এতে মেসেজ সাথে সাথে আসে, স্টাফের রিপ্লাই ও অ্যাড-সোর্স ধরা পড়ে। (পোলিং ব্যাকআপ হিসেবে চালু থাকে।)</p>
+            <div class="ref-box">
+              <div><strong>Callback URL:</strong> <code id="whUrl"></code></div>
+              <div><strong>Verify Token:</strong> <code id="whToken"></code></div>
+              <button id="copyWhBtn" type="button" class="ghost" style="margin-top:8px">📋 URL ও টোকেন কপি করুন</button>
+            </div>
+            <div class="ai-field" style="margin-top:10px">
+              <label>App Secret (ঐচ্ছিক — পেলোড সিগনেচার যাচাই করতে)</label>
+              <input id="ai-webhook-secret" type="password" placeholder="সেট করা নেই — দিলে নিরাপত্তা বাড়বে" />
+              <small class="ai-hint" id="ai-webhook-secret-hint"></small>
+            </div>
+          </div>
+
+          <div class="channel-section">
             <h3 style="margin:0 0 8px">📢 Messenger অ্যাড ট্র্যাকিং (n8n Webhook ব্রিজ)</h3>
             <p class="muted small" style="margin:0 0 10px">WhatsApp অ্যাড অটোমেটিক ধরা পড়ে। Messenger-এর ১০০% সঠিক <code>ad_id</code> ও অ্যাডের নাম পেতে আপনার n8n ওয়ার্কফ্লো থেকে নিচের URL-এ POST করুন:</p>
             <div class="ref-box">

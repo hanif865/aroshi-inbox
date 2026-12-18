@@ -800,6 +800,12 @@ function populateAiForm() {
   const refUrl = `${location.origin}/api/webhook/referral`;
   $('#refUrl').textContent = refUrl;
   $('#refSecret').textContent = s.referral_secret || '';
+
+  $('#whUrl').textContent = `${location.origin}/api/webhook/messenger`;
+  $('#whToken').textContent = s.webhook_verify_token || '';
+  $('#ai-webhook-secret').value = '';
+  $('#ai-webhook-secret').placeholder = s.has_webhook_secret ? 'সিক্রেট সেভ আছে — বদলাতে নতুন দিন' : 'সেট করা নেই — দিলে নিরাপত্তা বাড়বে';
+  $('#ai-webhook-secret-hint').textContent = s.has_webhook_secret ? `(বর্তমান: ${s.webhook_secret_hint})` : '(ঐচ্ছিক)';
 }
 
 $('#ai-enabled').addEventListener('change', async () => {
@@ -837,6 +843,7 @@ $('#aiSettingsForm').addEventListener('submit', async (e) => {
         handover_minutes: Number($('#ai-handover').value),
         reply_delay_new: Number($('#ai-reply-new').value),
         reply_delay_low: Number($('#ai-reply-low').value),
+        webhook_app_secret: $('#ai-webhook-secret').value.trim(),
         system_prompt: $('#ai-prompt').value,
       }),
     });
@@ -1107,6 +1114,19 @@ $('#copyRefBtn').addEventListener('click', () => {
       const b = $('#copyRefBtn');
       b.textContent = '✓ কপি হয়েছে!';
       setTimeout(() => { b.textContent = '📋 URL ও সিক্রেট কপি করুন'; }, 1800);
+    }).catch(() => {});
+  }
+});
+
+$('#copyWhBtn').addEventListener('click', () => {
+  const url = $('#whUrl').textContent;
+  const tok = $('#whToken').textContent;
+  const snippet = `Callback URL: ${url}\nVerify Token: ${tok}`;
+  if (navigator.clipboard) {
+    navigator.clipboard.writeText(snippet).then(() => {
+      const b = $('#copyWhBtn');
+      b.textContent = '✓ কপি হয়েছে!';
+      setTimeout(() => { b.textContent = '📋 URL ও টোকেন কপি করুন'; }, 1800);
     }).catch(() => {});
   }
 });

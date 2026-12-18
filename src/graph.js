@@ -30,6 +30,20 @@ export async function fetchConversations(page, limit = 50, msgLimit = 25) {
   return data.data || [];
 }
 
+// The single conversation (thread) a page has with one customer PSID, with its
+// recent messages — used by the webhook to resolve+sync one thread in real time.
+// Returns the conversation object (participants + messages) or null.
+export async function fetchConversationByUser(page, psid, msgLimit = 25) {
+  const fields = `participants,updated_time,unread_count,messages.limit(${msgLimit}){${MSG_FIELDS}}`;
+  const url =
+    `${BASE}/${V}/${page.id}/conversations` +
+    `?platform=messenger&user_id=${encodeURIComponent(psid)}` +
+    `&fields=${encodeURIComponent(fields)}` +
+    `&access_token=${encodeURIComponent(page.token)}`;
+  const data = await graphGet(url);
+  return (data.data && data.data[0]) || null;
+}
+
 // Older messages for one conversation (on-demand backfill).
 export async function fetchConversationMessages(page, convId, limit = 100) {
   const url =

@@ -3,6 +3,7 @@ import express from 'express';
 import cookieParser from 'cookie-parser';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -38,13 +39,14 @@ import {
   getAiSettingsRaw,
   getAiSettingsPublic,
   saveAiSettings,
+  getWebhookConfig,
   listChannelAiConfigs,
   saveChannelAiConfig,
 } from './db.js';
 import { sendTextMessage, sendMediaMessage, fetchConversationMessages, fetchMedia, fetchAllConversations, fetchAllConversationMessages } from './graph.js';
 import { syncLeadToCrm, maybeAutoSyncLead, handleSafeCommerceEvent } from './crm.js';
 import { startNudger } from './nudger.js';
-import { storeMessages, startPoller } from './poller.js';
+import { storeMessages, startPoller, syncOneConversation } from './poller.js';
 import {
   cancelAllPendingAi,
   cancelPendingAi,
@@ -69,7 +71,7 @@ const DB_PATH = process.env.DB_PATH || './data/inbox.db';
 const UPLOAD_DIR = path.join(path.dirname(path.resolve(DB_PATH)), 'uploads');
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 const app = express();
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '1mb', verify: (req, _res, buf) => { req.rawBody = buf; } }));
 app.use(cookieParser());
 
 const authed = (req) => validToken(req.cookies && req.cookies.sess);
@@ -317,6 +319,91 @@ app.post('/api/webhook/safecommerce', (req, res) => {
   handleSafeCommerceEvent(req.body || {})
     .then((r) => { if (r && r.matched) console.log('[crm] sc-event handled:', JSON.stringify(r)); })
     .catch((e) => console.error('[crm] sc-event error:', e.message));
+});
+
+// ---- Messenger webhook (real-time inbound + echoes + ad referral) ----
+// Set this URL as the callback in the Meta App's Messenger webhook config, with the
+// verify token shown in the AI settings tab, and subscribe the page to `messages`,
+// `messaging_postbacks`, `message_echoes` and `messaging_referrals`.
+app.get('/api/webhook/messenger', (req, res) => {
+  const { verifyToken } = getWebhookConfig();
+  const mode = req.query['hub.mode'];
+  const token = req.query['hub.verify_token'];
+  const challenge = req.query['hub.challenge'];
+  if (mode === 'subscribe' && verifyToken && token === verifyToken) {
+    return res.status(200).send(String(challenge || ''));
+  }
+  return res.sendStatus(403);
+});
+
+function validWebhookSignature(req, appSecret) {
+  const header = String(req.headers['x-hub-signature-256'] || '');
+  if (!header.startsWith('sha256=')) return false;
+  const expected = 'sha256=' + crypto.createHmac('sha256', appSecret).update(req.rawBody || Buffer.from('')).digest('hex');
+  const a = Buffer.from(header);
+  const b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+async function handleMessengerEvent(page, pageId, ev) {
+  const isEcho = !!(ev.message && ev.message.is_echo);
+  const psid = isEcho ? (ev.recipient && ev.recipient.id) : (ev.sender && ev.sender.id);
+  if (!psid) return;
+  if (!page || !page.token) {
+    // Page not configured in this app (or no token) — backup poller will catch it if added.
+    console.warn(`[webhook] event for unconfigured page ${pageId} — skipped`);
+    return;
+  }
+
+  // Pull the thread via Graph and store through the normal pipeline (phone/ad/AI-trigger).
+  const result = await syncOneConversation(page, psid);
+  if (!result) return;
+  const convId = result.convId;
+
+  // Click-to-Messenger ad attribution (referral arrives with/just before the first message).
+  const ref = ev.referral || (ev.postback && ev.postback.referral) || (ev.message && ev.message.referral);
+  if (ref) {
+    const adCtx = ref.ads_context_data || {};
+    setConversationAdInfo(convId, {
+      ad_id: ref.ad_id || '',
+      ad_title: adCtx.ad_title || ref.ref || 'Facebook Ad',
+      ad_photo: adCtx.photo_url || adCtx.video_url || '',
+      ad_url: ref.ref || '',
+      ad_source: ref.source || 'ctm_webhook',
+    });
+    broadcast('lead', { conversation_id: convId });
+  }
+
+  // Echo = a page-side message. If it's one we didn't send ourselves (i.e. a staff reply
+  // from Meta's native inbox), pause AI for handover. Our own sends are already stored,
+  // so their echoes dedupe by mid and don't count as newFromPage.
+  if (isEcho && result.newFromPage > 0) {
+    markHumanReplied(convId);
+  }
+}
+
+async function processMessengerWebhook(body) {
+  for (const entry of body.entry || []) {
+    const pageId = String(entry.id || '');
+    const page = getPageById(pageId);
+    const events = [...(entry.messaging || []), ...(entry.standby || [])];
+    for (const ev of events) {
+      try { await handleMessengerEvent(page, pageId, ev); }
+      catch (e) { console.error(`[webhook] ${pageId}: ${e.message}`); }
+    }
+  }
+}
+
+app.post('/api/webhook/messenger', (req, res) => {
+  const { appSecret } = getWebhookConfig();
+  if (appSecret && !validWebhookSignature(req, appSecret)) {
+    return res.sendStatus(401);
+  }
+  const body = req.body || {};
+  if (body.object !== 'page') return res.sendStatus(404);
+  // Meta requires a fast 200; process after acking.
+  res.sendStatus(200);
+  processMessengerWebhook(body).catch((e) => console.error('[webhook] error:', e.message));
 });
 
 // ---- inbox ----
