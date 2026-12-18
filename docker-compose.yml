@@ -4,11 +4,6 @@ services:
     container_name: aroshi-inbox
     restart: unless-stopped
     env_file: .env
-    environment:
-      # Real-time Messenger webhook is the primary (and only) ingest here; the 12s
-      # backup poller is turned off. To restore the backup sweep, set this to "true"
-      # or remove these two lines.
-      - POLLER_ENABLED=false
     ports:
       - "8080:8080"
     volumes:
