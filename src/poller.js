@@ -59,7 +59,9 @@ export function storeMessages(pageId, convId, msgs, opts = {}) {
     // sends are already stored under their mid, so they dedupe). Facebook's
     // ad-click story ("… replied to an ad") is a system marker, not an agent reply.
     let senderType = fromPage ? 'admin' : 'customer';
-    if (fromPage && /\breplied to (an|your) ad\b/i.test(text)) senderType = 'system';
+    // Facebook system notices + leftover automation notes arrive page-side but are NOT
+    // human agent replies — mark them 'system' (shown as a centered note, not "admin").
+    if (fromPage && /\breplied to (an|your) ad\b|\bfollowed your Page\b|would like to send you messages|564030381383143|Auto-label added|Lead stage set to/i.test(text)) senderType = 'system';
     const inserted = insertMessageIfNew({
       mid: m.id,
       conversation_id: convId,

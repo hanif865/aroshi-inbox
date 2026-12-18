@@ -387,6 +387,7 @@ const AI_STATUS = {
   channel_off:       { icon: '🚫', text: 'এই চ্যানেলে AI অফ', cls: 'off' },
   global_off:        { icon: '🚫', text: 'গ্লোবাল AI অফ', cls: 'off' },
   missing_api_key:   { icon: '⚠️', text: 'AI API key সেট নেই', cls: 'off' },
+  ready:             { icon: '🤖', text: 'AI চালু — নতুন মেসেজের অপেক্ষায়', cls: 'ready' },
   error:             { icon: '❌', text: 'ত্রুটি — উত্তর পাঠানো যায়নি', cls: 'off' },
 };
 
@@ -417,13 +418,22 @@ function fmtLeftBn(iso) {
 function renderAiStatusBar(conv) {
   const bar = $('#chatAiStatus');
   if (!bar) return;
-  const key = conv && conv.ai_status;
-  const info = key && AI_STATUS[key];
+  let key = conv && conv.ai_status;
+  let info = key && AI_STATUS[key];
+  if (!info) {
+    // No decision recorded yet → derive a baseline so the strip is always informative
+    const paused = !!(conv && conv.ai_paused);
+    const inHandover = !paused && conv && conv.ai_paused_until && new Date(conv.ai_paused_until).getTime() > Date.now();
+    const globalOn = !!(state.aiSettings && state.aiSettings.enabled);
+    const chOn = !!(conv && state.aiChannelMap && state.aiChannelMap[conv.page_id] && state.aiChannelMap[conv.page_id].enabled);
+    key = paused ? 'conv_paused' : inHandover ? 'handover_active' : (globalOn && chOn) ? 'ready' : !globalOn ? 'global_off' : 'channel_off';
+    info = AI_STATUS[key];
+  }
   if (!info) { bar.className = 'ai-status-bar hidden'; bar.innerHTML = ''; return; }
 
-  const ago = fmtAgoBn(conv.ai_status_at);
+  const ago = fmtAgoBn(conv && conv.ai_status_at);
   const left = (key === 'handover_active' || key === 'complaint_handoff')
-    ? fmtLeftBn(conv.ai_paused_until) : '';
+    ? fmtLeftBn(conv && conv.ai_paused_until) : '';
   let timing = '';
   if (left) timing = ago ? `${ago} থেকে · ${left}` : left;
   else if (ago) timing = ago;
@@ -2264,10 +2274,12 @@ function isSameGroup(prev, curr) {
 }
 
 const TAG_LABEL = { bot: '🤖 বট', admin: '👤 এডমিন', nudge: '🔔 অটো' };
+// Facebook system notices + automation notes that land page-side but aren't human replies.
+const SYSTEM_MSG_RE = /\breplied to (an|your) ad\b|\bfollowed your Page\b|would like to send you messages|564030381383143|Auto-label added|Lead stage set to/i;
 
 function buildMessageRow(m, prevMsg, isNew) {
   const isSystemStory = m.sender_type === 'system'
-    || (m.from_page && /\breplied to (an|your) ad\b/i.test(m.text || ''));
+    || (m.from_page && SYSTEM_MSG_RE.test(m.text || ''));
   if (isSystemStory) {
     const note = el('div', 'msg-row system');
     note.dataset.mid = m.mid;
