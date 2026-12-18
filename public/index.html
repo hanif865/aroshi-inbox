@@ -280,8 +280,14 @@
 
             <div class="ai-grid-2">
               <div class="ai-field">
-                <label>মেসেজ ডিবাউন্স (কাস্টমারের পরপর মেসেজ ধরতে কত সেকেন্ড অপেক্ষা করবে)</label>
-                <input id="ai-debounce" type="number" min="1" max="30" value="4" />
+                <label>নতুন কাস্টমার — উত্তরের অপেক্ষা (সেকেন্ড)</label>
+                <input id="ai-reply-new" type="number" min="1" max="120" value="12" />
+                <small class="ai-hint">নতুন লিড (ফোন দেয়নি): পরপর মেসেজ শেষ হওয়ার এই সময় পর একসাথে উত্তর।</small>
+              </div>
+              <div class="ai-field">
+                <label>ডি-প্রায়োরিটি — উত্তরের অপেক্ষা (সেকেন্ড)</label>
+                <input id="ai-reply-low" type="number" min="5" max="600" value="75" />
+                <small class="ai-hint">ফোন দিয়ে দেওয়া / পুরাতন কাস্টমার: ধীরে উত্তর, গুরুত্বহীন মেসেজ এড়িয়ে যায়।</small>
               </div>
             </div>
 

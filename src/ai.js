@@ -123,6 +123,159 @@ function latestCustomerText(history) {
   return '';
 }
 
+// Complaint / cancel / refund / defective — an already-ordered customer who is upset.
+// Kept narrower than POST_PURCHASE_RE so pre-sale doubts ("এটা কি নকল?") don't trigger it.
+const COMPLAINT_RE = /(চেঞ্জ|change\b|পরিবর্তন|রিটার্ন|return\b|ফেরত|বাতিল|cancel|ক্যান্সেল|নষ্ট|কাজ\s*কর(ে|ছে)?\s*না|কাজ\s*হয়\s*নি|কাজ\s*হচ্ছে\s*না|অভিযোগ|ভাঙ্গা|ভাঙা|টাকা\s*(বেশি|কেটে|নিল|নিয়ে|ফেরত)|বেশি\s*টাকা|প্রতারণা|ঠকা|ঠকাইছ|refund|নকল\s*(দিয়|পাঠা|মাল|পণ্য))/i;
+
+// Trivial acknowledgements that need no reply (used for de-prioritised tiers).
+function isTrivialMessage(text) {
+  let t = (text || '').toLowerCase().trim();
+  if (!t) return true;
+  t = t.replace(/[\p{Extended_Pictographic}\u2600-\u27bf\u2190-\u21ff\u2b00-\u2bff]/gu, ' ');
+  t = t.replace(/[.,!?।\-_/\\|~`'"()[\]{}:;]+/g, ' ');
+  const trivial = [
+    'okay', 'okk', 'okey', 'ok apu', 'ok', 'k', 'hmmm', 'hmm', 'achha', 'acha',
+    'thik ache', 'thik', 'thanks', 'thank you', 'thnx', 'thx', 'tnx', 'ji', 'jee',
+    'হুমম', 'হুম', 'আচ্ছা আপু', 'আচ্ছা', 'ঠিক আছে', 'ঠিক', 'ধন্যবাদ', 'জি আপু', 'জি', 'আপু', 'ভাই', 'ওকে',
+  ];
+  let s = ' ' + t.replace(/\s+/g, ' ').trim() + ' ';
+  for (const w of trivial) s = s.split(' ' + w + ' ').join(' ');
+  s = s.replace(/\s+/g, '');
+  return s.length < 2;
+}
+
+// Customer messages received AFTER our last outgoing (page) message — i.e. still unanswered.
+function unansweredCustomerTexts(history) {
+  let idx = -1;
+  for (let i = history.length - 1; i >= 0; i--) {
+    if (history[i].from_page) { idx = i; break; }
+  }
+  return history.slice(idx + 1).filter((m) => !m.from_page).map((m) => (m.text || '').trim()).filter(Boolean);
+}
+
+// Priority tier: 'complaint' (hard handoff), 'low' (de-prioritised), 'high' (new lead).
+function classifyConversation(conv, lead, history) {
+  const latest = latestCustomerText(history);
+  const status = (lead && lead.status ? String(lead.status).toLowerCase() : '');
+  const hasPhone = !!(lead && lead.phone && String(lead.phone).trim());
+  const oldCustomer = ['done', 'cancelled', 'confirmed', 'contacted'].includes(status) || hasPhone || POST_PURCHASE_RE.test(latest);
+  const complaint = oldCustomer && COMPLAINT_RE.test(latest);
+  let tier;
+  if (complaint) tier = 'complaint';
+  else if (hasPhone || oldCustomer) tier = 'low';
+  else tier = 'high';
+  return { tier, hasPhone, oldCustomer, complaint };
+}
+
+function delayMsForTier(tier, settings) {
+  if (tier === 'low') return Math.max(5, Number(settings.reply_delay_low ?? 75)) * 1000;
+  return Math.max(1, Number(settings.reply_delay_new ?? 12)) * 1000; // high + complaint
+}
+
+// Fixed reply for an ordered customer's complaint — bot does not argue, hands off, then goes silent.
+const COMPLAINT_HANDOFF = 'এই ব্যাপারটা আমি ঠিক বলতে পারব না আপু 🙂 আমাদের একজন প্রতিনিধি — যিনি ফোনে আপনার অর্ডারটা কনফার্ম করেছিলেন — তাকে আপনার নম্বরটা দিয়ে দিচ্ছি, উনি একটু পরেই আপনাকে কল করবেন।';
+
+// ---- Post-processor guardrails ----
+const BANNED_RE = /(\ba\.?i\b|\bbot\b|\bsystem\b|\bserver\b|এআই|এ\.?আই|\bবট\b|সিস্টেম|সার্ভার)/i;
+const BAD_PRICE_RE = /(৭০০|১২০০|৮০০|700|1200|800)/;
+const TWO_PCS_RE = /(২\s*(পিস|টা|পিছ|পিচ|pcs?|piece)|দুই\s*(টা|পিস|পিছ)|2\s*(pcs?|piece|ta))/i;
+const SALAM_RE = /(আসসালাম|assalam|সালাম)/i;
+
+function normalizeForCompare(s) {
+  return (s || '')
+    .toLowerCase()
+    .replace(/[\p{Extended_Pictographic}\u2600-\u27bf]/gu, '')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function similarity(a, b) {
+  const sa = new Set(normalizeForCompare(a).split(' ').filter(Boolean));
+  const sb = new Set(normalizeForCompare(b).split(' ').filter(Boolean));
+  if (!sa.size || !sb.size) return 0;
+  let inter = 0;
+  for (const w of sa) if (sb.has(w)) inter++;
+  return inter / (sa.size + sb.size - inter); // Jaccard
+}
+
+// Returns a short reason string if the reply breaks a rule, else null.
+function guardViolation(reply, { priorPageReplies = [], twoPcs = false, hasPriorPageMsg = false } = {}) {
+  const r = (reply || '').trim();
+  if (!r) return 'empty';
+  if (BANNED_RE.test(r)) return 'banned-word';
+  if (BAD_PRICE_RE.test(r)) return 'bad-price';
+  if (/(৬০০|600)/.test(r) && !twoPcs) return 'price-600-without-2pcs';
+  if ((r.match(/[?？]/g) || []).length > 1) return 'multi-question';
+  if (hasPriorPageMsg && SALAM_RE.test(r)) return 'repeat-salam';
+  for (const prev of priorPageReplies) {
+    if (prev && similarity(r, prev) >= 0.7) return 'too-similar';
+  }
+  return null;
+}
+
+// Wrong prices must never reach the customer — final hard fix (600 is the only 2-pc price).
+function sanitizePrice(text) {
+  return (text || '')
+    .replace(/৭০০/g, '৬০০').replace(/৮০০/g, '৬০০').replace(/১২০০/g, '৬০০')
+    .replace(/\b700\b/g, '600').replace(/\b800\b/g, '600').replace(/\b1200\b/g, '600');
+}
+
+function priorPageReplies(history, n = 2) {
+  const out = [];
+  for (let i = history.length - 1; i >= 0 && out.length < n; i--) {
+    if (history[i].from_page && history[i].text) out.push(history[i].text);
+  }
+  return out;
+}
+
+// Generate, then re-generate at higher temperature if a guardrail is tripped.
+async function generateReplyWithGuards({ provider, apiKey, model, systemPrompt, messages, guards }) {
+  const temps = [0.6, 0.85, 0.95];
+  let last = '';
+  for (let i = 0; i < temps.length; i++) {
+    const text = await generateAiText({ provider, apiKey, model, systemPrompt, messages, temperature: temps[i] });
+    last = text;
+    if (!guardViolation(text, guards)) return sanitizePrice(text);
+  }
+  return sanitizePrice(last); // best effort; prices at least forced correct
+}
+
+// Send one text reply and log/broadcast it. Shared by the normal and complaint paths.
+async function sendReply(freshConv, text) {
+  let result;
+  if (freshConv.channel === 'whatsapp') {
+    if (!waSender) throw new Error('WhatsApp sender not registered');
+    result = await waSender(freshConv.page_id, freshConv.customer_id, text);
+  } else {
+    const page = getPageById(freshConv.page_id);
+    if (!page) throw new Error('Page token missing');
+    result = await sendTextMessage(page, freshConv.customer_id, text);
+  }
+  const mid = (result && result.message_id) || 'ai_' + Date.now();
+  const created_time = new Date().toISOString();
+  const msg = {
+    mid,
+    conversation_id: freshConv.id,
+    page_id: freshConv.page_id,
+    from_page: 1,
+    text,
+    attachments: null,
+    created_time,
+  };
+  insertMessageIfNew(msg);
+  touchConversationOnSend(freshConv.id, text, created_time);
+  broadcast('message', {
+    conversation_id: freshConv.id,
+    page_id: freshConv.page_id,
+    channel: freshConv.channel || 'messenger',
+    messages: [msg],
+    incoming_count: 0,
+    from_ai: true,
+  });
+  return result;
+}
+
 // Decides sales vs support mode from the lead/order record + the latest customer message.
 function buildOrderContext(conv, lead, history) {
   const status = (lead && lead.status ? String(lead.status).toLowerCase() : '');
@@ -172,7 +325,7 @@ function buildSystemInstruction(basePrompt, conv, orderCtxText) {
   return lines.join('\n');
 }
 
-async function callGemini({ apiKey, model, systemPrompt, messages }) {
+async function callGemini({ apiKey, model, systemPrompt, messages, temperature = 0.6 }) {
   const ai = new GoogleGenAI({ apiKey });
   // @google/genai contents: roles are 'user' / 'model'
   const contents = messages.map((m) => ({
@@ -184,7 +337,7 @@ async function callGemini({ apiKey, model, systemPrompt, messages }) {
     contents,
     config: {
       systemInstruction: systemPrompt,
-      temperature: 0.6,
+      temperature,
       maxOutputTokens: 450,
     },
   });
@@ -193,14 +346,14 @@ async function callGemini({ apiKey, model, systemPrompt, messages }) {
   return text;
 }
 
-async function callOpenAI({ apiKey, model, systemPrompt, messages }) {
+async function callOpenAI({ apiKey, model, systemPrompt, messages, temperature = 0.6 }) {
   const payload = {
     model: model || 'gpt-4o-mini',
     messages: [
       { role: 'system', content: systemPrompt },
       ...messages,
     ],
-    temperature: 0.6,
+    temperature,
     max_tokens: 450,
   };
   const res = await fetch('https://api.openai.com/v1/chat/completions', {
@@ -221,11 +374,11 @@ async function callOpenAI({ apiKey, model, systemPrompt, messages }) {
   return text;
 }
 
-export async function generateAiText({ provider, apiKey, model, systemPrompt, messages }) {
+export async function generateAiText({ provider, apiKey, model, systemPrompt, messages, temperature }) {
   if (provider === 'openai') {
-    return callOpenAI({ apiKey, model, systemPrompt, messages });
+    return callOpenAI({ apiKey, model, systemPrompt, messages, temperature });
   }
-  return callGemini({ apiKey, model, systemPrompt, messages });
+  return callGemini({ apiKey, model, systemPrompt, messages, temperature });
 }
 
 export async function testAiReply({ message, provider, model, channel_id, system_prompt }) {
@@ -257,7 +410,13 @@ export function scheduleAiReply(convId) {
   if (!check.ok) return;
 
   cancelPendingAi(convId);
-  const delayMs = Math.max(1, Number(check.settings.debounce_seconds || 4)) * 1000;
+  // Priority tier decides how long we wait (batching window): new leads answered fast,
+  // phone-given / returning customers de-prioritised with a long quiet-gap. Each new
+  // incoming message reschedules this timer, so 2-3 quick messages get one combined reply.
+  const lead = getLeadByConversation(convId);
+  const recent = getMessages(convId, 8);
+  const { tier } = classifyConversation(conv, lead, recent);
+  const delayMs = delayMsForTier(tier, check.settings);
   const timer = setTimeout(() => {
     pendingTimers.delete(convId);
     runAiReplyForConversation(convId).catch((e) => {
@@ -292,16 +451,51 @@ async function runAiReplyForConversation(convId) {
 
     if (!chatMessages.length) return;
 
-    // New-vs-old order awareness: feed the customer's lead/order record into the prompt
+    // New-vs-old order awareness + priority tier
     const lead = getLeadByConversation(convId);
+    const { tier } = classifyConversation(conv, lead, history);
+
+    // Complaint from an ordered customer: do NOT let the model argue. Send a fixed
+    // handoff line once, then pause AI on this conversation so a human takes over.
+    if (tier === 'complaint') {
+      const freshConv = getConversation(convId);
+      if (!shouldAiReply(freshConv).ok) return;
+      const fh = getMessages(convId, 2);
+      if (fh.length && fh[fh.length - 1].from_page) return;
+      await sendReply(freshConv, COMPLAINT_HANDOFF);
+      const until = new Date(Date.now() + 30 * 24 * 60 * 60_000).toISOString();
+      pauseConversationAiUntil(convId, until);
+      broadcast('ai_state', { conversation_id: convId, ai_paused_until: until });
+      console.log(`[ai:${convId}] complaint -> handoff line sent, AI paused`);
+      return;
+    }
+
+    // De-prioritised tier (phone given / returning customer): ignore trivial
+    // acknowledgements; only spend a reply on a real question.
+    if (tier === 'low') {
+      const pending = unansweredCustomerTexts(history);
+      if (pending.length && pending.every(isTrivialMessage)) {
+        console.log(`[ai:${convId}] low-tier trivial-only messages -> skipped`);
+        return;
+      }
+    }
+
     const orderCtx = buildOrderContext(conv, lead, history);
     const systemPrompt = buildSystemInstruction(check.systemPrompt, conv, orderCtx);
-    const replyText = await generateAiText({
+
+    const custAll = history.filter((m) => !m.from_page).map((m) => m.text || '').join(' ');
+    const guards = {
+      priorPageReplies: priorPageReplies(history, 2),
+      twoPcs: TWO_PCS_RE.test(custAll),
+      hasPriorPageMsg: history.some((m) => m.from_page),
+    };
+    const replyText = await generateReplyWithGuards({
       provider: check.provider,
       apiKey: check.apiKey,
       model: check.model,
       systemPrompt,
       messages: chatMessages,
+      guards,
     });
 
     // Re-check all switches right before sending in case staff paused AI or replied while AI was generating
@@ -311,38 +505,8 @@ async function runAiReplyForConversation(convId) {
     const freshHistory = getMessages(convId, 2);
     if (freshHistory.length && freshHistory[freshHistory.length - 1].from_page) return;
 
-    let result;
-    if (freshConv.channel === 'whatsapp') {
-      if (!waSender) throw new Error('WhatsApp sender not registered');
-      result = await waSender(freshConv.page_id, freshConv.customer_id, replyText);
-    } else {
-      const page = getPageById(freshConv.page_id);
-      if (!page) throw new Error('Page token missing');
-      result = await sendTextMessage(page, freshConv.customer_id, replyText);
-    }
-
-    const mid = (result && result.message_id) || 'ai_' + Date.now();
-    const created_time = new Date().toISOString();
-    const msg = {
-      mid,
-      conversation_id: convId,
-      page_id: freshConv.page_id,
-      from_page: 1,
-      text: replyText,
-      attachments: null,
-      created_time,
-    };
-    insertMessageIfNew(msg);
-    touchConversationOnSend(convId, replyText, created_time);
-    broadcast('message', {
-      conversation_id: convId,
-      page_id: freshConv.page_id,
-      channel: freshConv.channel || 'messenger',
-      messages: [msg],
-      incoming_count: 0,
-      from_ai: true,
-    });
-    console.log(`[ai:${convId}] replied via ${check.provider}/${check.model}`);
+    await sendReply(freshConv, replyText);
+    console.log(`[ai:${convId}] replied via ${check.provider}/${check.model} (tier=${tier})`);
   } finally {
     inFlight.delete(convId);
   }

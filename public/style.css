@@ -2081,3 +2081,5 @@ table.orders .save:hover { background: var(--accent-700); }
   .tab.active .tl { display: none; }
   .page-filter { max-width: 100px; }
 }
+
+.ai-hint { display: block; margin-top: 4px; font-size: 11px; color: var(--muted); line-height: 1.4; }

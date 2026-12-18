@@ -793,7 +793,8 @@ function populateAiForm() {
   $('#ai-openai-key').placeholder = s.has_openai_key ? 'কী সেভ আছে — বদলাতে নতুন কী দিন' : 'sk-… কী পেস্ট করুন';
   $('#ai-openai-hint').textContent = s.has_openai_key ? `(বর্তমান: ${s.openai_key_hint})` : '(সেট করা নেই)';
   $('#ai-handover').value = String(s.handover_minutes ?? 15);
-  $('#ai-debounce').value = String(s.debounce_seconds ?? 4);
+  $('#ai-reply-new').value = String(s.reply_delay_new ?? 12);
+  $('#ai-reply-low').value = String(s.reply_delay_low ?? 75);
   $('#ai-prompt').value = s.system_prompt || '';
 
   const refUrl = `${location.origin}/api/webhook/referral`;
@@ -834,7 +835,8 @@ $('#aiSettingsForm').addEventListener('submit', async (e) => {
         openai_api_key: $('#ai-openai-key').value.trim(),
         openai_model: $('#ai-openai-model').value,
         handover_minutes: Number($('#ai-handover').value),
-        debounce_seconds: Number($('#ai-debounce').value),
+        reply_delay_new: Number($('#ai-reply-new').value),
+        reply_delay_low: Number($('#ai-reply-low').value),
         system_prompt: $('#ai-prompt').value,
       }),
     });

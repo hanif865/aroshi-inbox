@@ -166,6 +166,9 @@ ensureColumn('leads', 'crm_synced_at', 'TEXT');
 ensureColumn('crm_settings', 'sc_webhook_secret', 'TEXT');
 ensureColumn('conversations', 'last_nudge_at', 'TEXT');
 ensureColumn('conversations', 'nudge_count', 'INTEGER DEFAULT 0');
+// Smart reply tiers: debounce/quiet-gap delay (seconds) per priority tier.
+ensureColumn('ai_settings', 'reply_delay_new', 'INTEGER DEFAULT 12');   // new customer, no phone yet (high priority)
+ensureColumn('ai_settings', 'reply_delay_low', 'INTEGER DEFAULT 75');   // phone given / returning customer (de-prioritised ~10%)
 db.exec(`CREATE INDEX IF NOT EXISTS idx_conv_page ON conversations(page_id, last_message_at)`);
 db.exec(`UPDATE conversations SET channel = 'messenger' WHERE channel IS NULL OR channel = ''`);
 db.exec(`UPDATE leads SET channel = 'messenger' WHERE channel IS NULL OR channel = ''`);
@@ -661,6 +664,8 @@ export function getAiSettingsPublic() {
     system_prompt: s.system_prompt || '',
     handover_minutes: Number(s.handover_minutes ?? 15),
     debounce_seconds: Number(s.debounce_seconds ?? 4),
+    reply_delay_new: Number(s.reply_delay_new ?? 12),
+    reply_delay_low: Number(s.reply_delay_low ?? 75),
     referral_secret: s.referral_secret || '',
   };
 }
@@ -680,17 +685,19 @@ export function saveAiSettings(fields = {}) {
   const systemPrompt = fields.system_prompt !== undefined ? String(fields.system_prompt) : cur.system_prompt;
   const handoverMinutes = fields.handover_minutes !== undefined ? Math.max(0, Math.min(1440, Number(fields.handover_minutes) || 0)) : cur.handover_minutes;
   const debounceSeconds = fields.debounce_seconds !== undefined ? Math.max(1, Math.min(30, Number(fields.debounce_seconds) || 4)) : cur.debounce_seconds;
+  const replyDelayNew = fields.reply_delay_new !== undefined ? Math.max(1, Math.min(120, Number(fields.reply_delay_new) || 12)) : (cur.reply_delay_new ?? 12);
+  const replyDelayLow = fields.reply_delay_low !== undefined ? Math.max(5, Math.min(600, Number(fields.reply_delay_low) || 75)) : (cur.reply_delay_low ?? 75);
 
   db.prepare(`
     UPDATE ai_settings
     SET enabled = ?, provider = ?, gemini_api_key = ?, gemini_model = ?,
         openai_api_key = ?, openai_model = ?, system_prompt = ?,
-        handover_minutes = ?, debounce_seconds = ?, updated_at = ?
+        handover_minutes = ?, debounce_seconds = ?, reply_delay_new = ?, reply_delay_low = ?, updated_at = ?
     WHERE id = 1
   `).run(
     enabled, provider, geminiKey, geminiModel,
     openaiKey, openaiModel, systemPrompt,
-    handoverMinutes, debounceSeconds, new Date().toISOString()
+    handoverMinutes, debounceSeconds, replyDelayNew, replyDelayLow, new Date().toISOString()
   );
   return getAiSettingsPublic();
 }
