@@ -9,6 +9,7 @@ import {
   getPageById,
   insertMessageIfNew,
   pauseConversationAiUntil,
+  setAiStatus,
   touchConversationOnSend,
 } from './db.js';
 import { sendTextMessage } from './graph.js';
@@ -36,6 +37,17 @@ export function cancelAllPendingAi() {
   pendingTimers.clear();
 }
 
+// Records the bot's latest decision for a thread + pushes it live to the inbox UI,
+// so staff can see why the bot is (or isn't) replying and for how long.
+function recordAiStatus(convId, status, extra = {}) {
+  try {
+    const at = setAiStatus(convId, status);
+    broadcast('ai_state', { conversation_id: convId, ai_status: status, ai_status_at: at, ...extra });
+  } catch (e) {
+    console.error(`[ai:${convId}] status record failed:`, e.message);
+  }
+}
+
 // Called whenever human staff replies from the inbox (or owner replies from WhatsApp phone)
 export function markHumanReplied(convId) {
   cancelPendingAi(convId);
@@ -44,7 +56,7 @@ export function markHumanReplied(convId) {
   if (mins > 0) {
     const until = new Date(Date.now() + mins * 60_000).toISOString();
     pauseConversationAiUntil(convId, until);
-    broadcast('ai_state', { conversation_id: convId, ai_paused_until: until });
+    recordAiStatus(convId, 'handover_active', { ai_paused_until: until });
   }
 }
 
@@ -449,7 +461,7 @@ export async function testAiReply({ message, provider, model, channel_id, system
 export function scheduleAiReply(convId) {
   const conv = getConversation(convId);
   const check = shouldAiReply(conv);
-  if (!check.ok) return;
+  if (!check.ok) { recordAiStatus(convId, check.reason); return; }
 
   cancelPendingAi(convId);
   // Priority tier decides how long we wait (batching window): new leads answered fast,
@@ -466,6 +478,7 @@ export function scheduleAiReply(convId) {
     });
   }, delayMs);
   pendingTimers.set(convId, timer);
+  recordAiStatus(convId, 'waiting');
 }
 
 async function runAiReplyForConversation(convId) {
@@ -474,13 +487,13 @@ async function runAiReplyForConversation(convId) {
   try {
     const conv = getConversation(convId);
     const check = shouldAiReply(conv);
-    if (!check.ok) return;
+    if (!check.ok) { recordAiStatus(convId, check.reason); return; }
 
     const history = getMessages(convId, 30);
     if (!history.length) return;
     // Safety guard: never reply if the very latest message is already from the page/shop
     const latest = history[history.length - 1];
-    if (latest.from_page) return;
+    if (latest.from_page) { recordAiStatus(convId, 'idle'); return; }
 
     const chatMessages = history
       .map((m) => {
@@ -507,7 +520,7 @@ async function runAiReplyForConversation(convId) {
       await sendReply(freshConv, COMPLAINT_HANDOFF);
       const until = new Date(Date.now() + 30 * 24 * 60 * 60_000).toISOString();
       pauseConversationAiUntil(convId, until);
-      broadcast('ai_state', { conversation_id: convId, ai_paused_until: until });
+      recordAiStatus(convId, 'complaint_handoff', { ai_paused_until: until });
       console.log(`[ai:${convId}] complaint -> handoff line sent, AI paused`);
       return;
     }
@@ -518,6 +531,7 @@ async function runAiReplyForConversation(convId) {
       const pending = unansweredCustomerTexts(history);
       if (pending.length && pending.every(isTrivialMessage)) {
         console.log(`[ai:${convId}] low-tier trivial-only messages -> skipped`);
+        recordAiStatus(convId, 'skipped_trivial');
         return;
       }
     }
@@ -531,6 +545,7 @@ async function runAiReplyForConversation(convId) {
       twoPcs: TWO_PCS_RE.test(custAll),
       hasPriorPageMsg: history.some((m) => m.from_page),
     };
+    recordAiStatus(convId, 'generating');
     const replyText = await generateReplyWithGuards({
       provider: check.provider,
       apiKey: check.apiKey,
@@ -543,12 +558,16 @@ async function runAiReplyForConversation(convId) {
     // Re-check all switches right before sending in case staff paused AI or replied while AI was generating
     const freshConv = getConversation(convId);
     const recheck = shouldAiReply(freshConv);
-    if (!recheck.ok) return;
+    if (!recheck.ok) { recordAiStatus(convId, recheck.reason); return; }
     const freshHistory = getMessages(convId, 2);
-    if (freshHistory.length && freshHistory[freshHistory.length - 1].from_page) return;
+    if (freshHistory.length && freshHistory[freshHistory.length - 1].from_page) { recordAiStatus(convId, 'idle'); return; }
 
     await sendReply(freshConv, replyText);
+    recordAiStatus(convId, 'replied');
     console.log(`[ai:${convId}] replied via ${check.provider}/${check.model} (tier=${tier})`);
+  } catch (e) {
+    recordAiStatus(convId, 'error');
+    throw e;
   } finally {
     inFlight.delete(convId);
   }

@@ -24,6 +24,7 @@ import {
   touchConversationOnSend,
   setConversationAdInfo,
   setConversationAiPaused,
+  setAiStatus,
   listPagesPublic,
   getPageById,
   savePage,
@@ -264,7 +265,8 @@ app.post('/api/conversations/:id/ai', needAuth, (req, res) => {
   const paused = !!(req.body && req.body.paused);
   setConversationAiPaused(req.params.id, paused);
   if (paused) cancelPendingAi(req.params.id);
-  broadcast('ai_state', { conversation_id: req.params.id, ai_paused: paused });
+  const at = setAiStatus(req.params.id, paused ? 'conv_paused' : null);
+  broadcast('ai_state', { conversation_id: req.params.id, ai_paused: paused, ai_status: paused ? 'conv_paused' : null, ai_status_at: at });
   res.json({ ok: true, ai_paused: paused });
 });
 

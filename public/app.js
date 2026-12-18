@@ -322,10 +322,22 @@ function connectSSE() {
       if (data.status === 'connected') loadPages();
     });
 
-    es.addEventListener('ai_state', () => {
-      loadAiSettings().then(() => {
-        loadConversations();
-      });
+    es.addEventListener('ai_state', (e) => {
+      let data = {};
+      try { data = JSON.parse(e.data); } catch {}
+      // Per-conversation status push: update just that thread live (no full reload)
+      if (data.conversation_id) {
+        const c = state.conversations.find((x) => x.id === data.conversation_id);
+        if (c) {
+          if ('ai_status' in data) { c.ai_status = data.ai_status; c.ai_status_at = data.ai_status_at || new Date().toISOString(); }
+          if ('ai_paused_until' in data) c.ai_paused_until = data.ai_paused_until;
+          if ('ai_paused' in data) c.ai_paused = data.ai_paused ? 1 : 0;
+          if (state.activeConv === data.conversation_id) updateThreadHeader(c);
+          return;
+        }
+      }
+      // Settings-level change (global/channel toggle) or unknown thread: full refresh
+      loadAiSettings().then(() => loadConversations());
     });
   } catch {
     setLiveStatus(false);
@@ -361,6 +373,73 @@ function compute24hWindow(conv) {
     label: timeStr,
   };
 }
+
+// ---------- live AI status strip ----------
+const AI_STATUS = {
+  waiting:           { icon: '⏳', text: 'উত্তরের জন্য অপেক্ষা করছে', cls: 'wait' },
+  generating:        { icon: '✍️', text: 'উত্তর লিখছে…', cls: 'wait' },
+  replied:           { icon: '✅', text: 'উত্তর দিয়েছে', cls: 'ok' },
+  idle:              { icon: '➖', text: 'অপেক্ষায় (শেষ মেসেজ আমাদের দিক থেকে)', cls: 'idle' },
+  skipped_trivial:   { icon: '⏭️', text: 'তুচ্ছ মেসেজ — উত্তর দেয়নি', cls: 'idle' },
+  handover_active:   { icon: '⏸', text: 'স্টাফ রিপ্লাই দেওয়ায় AI চুপ', cls: 'pause' },
+  complaint_handoff: { icon: '🙋', text: 'অভিযোগ — স্টাফের কাছে হস্তান্তর', cls: 'pause' },
+  conv_paused:       { icon: '⏸', text: 'এই চ্যাটে AI ম্যানুয়ালি বন্ধ', cls: 'pause' },
+  channel_off:       { icon: '🚫', text: 'এই চ্যানেলে AI অফ', cls: 'off' },
+  global_off:        { icon: '🚫', text: 'গ্লোবাল AI অফ', cls: 'off' },
+  missing_api_key:   { icon: '⚠️', text: 'AI API key সেট নেই', cls: 'off' },
+  error:             { icon: '❌', text: 'ত্রুটি — উত্তর পাঠানো যায়নি', cls: 'off' },
+};
+
+function fmtAgoBn(iso) {
+  if (!iso) return '';
+  const ms = Date.now() - new Date(iso).getTime();
+  if (isNaN(ms) || ms < 0) return 'এইমাত্র';
+  const mins = Math.floor(ms / 60000);
+  if (mins < 1) return 'এইমাত্র';
+  if (mins < 60) return `${toBnDigits(mins)} মিঃ আগে`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${toBnDigits(hrs)} ঘঃ আগে`;
+  return `${toBnDigits(Math.floor(hrs / 24))} দিন আগে`;
+}
+
+function fmtLeftBn(iso) {
+  if (!iso) return '';
+  const ms = new Date(iso).getTime() - Date.now();
+  if (isNaN(ms) || ms <= 0) return '';
+  const mins = Math.ceil(ms / 60000);
+  if (mins < 60) return `আরও ${toBnDigits(mins)} মিঃ বাকি`;
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  if (hrs < 24) return `আরও ${toBnDigits(hrs)} ঘঃ ${toBnDigits(rem)} মিঃ বাকি`;
+  return `আরও ${toBnDigits(Math.floor(hrs / 24))} দিন বাকি`;
+}
+
+function renderAiStatusBar(conv) {
+  const bar = $('#chatAiStatus');
+  if (!bar) return;
+  const key = conv && conv.ai_status;
+  const info = key && AI_STATUS[key];
+  if (!info) { bar.className = 'ai-status-bar hidden'; bar.innerHTML = ''; return; }
+
+  const ago = fmtAgoBn(conv.ai_status_at);
+  const left = (key === 'handover_active' || key === 'complaint_handoff')
+    ? fmtLeftBn(conv.ai_paused_until) : '';
+  let timing = '';
+  if (left) timing = ago ? `${ago} থেকে · ${left}` : left;
+  else if (ago) timing = ago;
+
+  bar.className = 'ai-status-bar ' + (info.cls || '');
+  bar.innerHTML = '';
+  bar.appendChild(el('span', 'ai-status-label', 'AI'));
+  bar.appendChild(el('span', 'ai-status-text', timing ? `${info.icon} ${info.text}  ·  ${timing}` : `${info.icon} ${info.text}`));
+}
+
+// Tick the open thread's AI status every 15s so "since/until" times stay current
+setInterval(() => {
+  if (!state.activeConv) return;
+  const c = state.conversations.find((x) => x.id === state.activeConv);
+  if (c) renderAiStatusBar(c);
+}, 15000);
 
 // ---------- quick replies ----------
 async function loadQuickReplies() {
@@ -1672,6 +1751,8 @@ function buildThreadShell(conv) {
       if (res.ok) {
         c.ai_paused = nextPaused ? 1 : 0;
         if (!nextPaused) c.ai_paused_until = null;
+        c.ai_status = nextPaused ? 'conv_paused' : null;
+        c.ai_status_at = new Date().toISOString();
         updateThreadHeader(c);
       }
     } finally { chatAiBtn.disabled = false; }
@@ -1705,6 +1786,11 @@ function buildThreadShell(conv) {
   actions.appendChild(infoBtn);
   head.appendChild(actions);
   thread.appendChild(head);
+
+  // Live AI status strip — shows why the bot is (or isn't) replying, and since when
+  const aiStatusBar = el('div', 'ai-status-bar hidden');
+  aiStatusBar.id = 'chatAiStatus';
+  thread.appendChild(aiStatusBar);
 
   // Ad referral attribution banner (shown automatically when customer clicked a Facebook/WhatsApp Ad)
   const adBanner = el('div', 'ad-banner hidden');
@@ -2060,6 +2146,8 @@ function updateThreadHeader(conv) {
       chatAiBtn.title = 'এই চ্যানেল বা গ্লোবাল AI সেটিংস বন্ধ আছে (AI বট ট্যাব থেকে চালু করুন)';
     }
   }
+
+  renderAiStatusBar(conv);
 
   // Update Ad Attribution Banner
   const adBanner = $('#adBanner');

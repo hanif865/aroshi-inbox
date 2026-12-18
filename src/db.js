@@ -141,6 +141,8 @@ ensureColumn('conversations', 'last_read_at', 'TEXT');
 ensureColumn('conversations', 'local_unread', 'INTEGER DEFAULT 0');
 ensureColumn('conversations', 'ai_paused', 'INTEGER DEFAULT 0');
 ensureColumn('conversations', 'ai_paused_until', 'TEXT');
+ensureColumn('conversations', 'ai_status', 'TEXT');     // latest AI decision for this thread (why it did/didn't reply)
+ensureColumn('conversations', 'ai_status_at', 'TEXT');  // ISO time that decision was recorded
 ensureColumn('conversations', 'ad_id', 'TEXT');
 ensureColumn('conversations', 'ad_title', 'TEXT');
 ensureColumn('conversations', 'ad_url', 'TEXT');
@@ -279,7 +281,7 @@ export function getConversationsList(pageId) {
            c.last_message_at, c.last_message_text, c.last_from_page,
            c.last_read_at, c.updated_at,
            COALESCE(c.ai_paused, 0) AS ai_paused,
-           c.ai_paused_until,
+           c.ai_paused_until, c.ai_status, c.ai_status_at,
            c.ad_id, c.ad_title, c.ad_url, c.ad_photo, c.ad_source,
            CASE
              WHEN COALESCE(c.local_unread, 0) > 0 THEN c.local_unread
@@ -353,6 +355,15 @@ export function setConversationAiPaused(convId, paused) {
 export function pauseConversationAiUntil(convId, untilIso) {
   db.prepare(`UPDATE conversations SET ai_paused_until = ?, updated_at = ? WHERE id = ?`)
     .run(untilIso || null, new Date().toISOString(), convId);
+}
+
+const _setAiStatus = db.prepare(`UPDATE conversations SET ai_status = ?, ai_status_at = ? WHERE id = ?`);
+// Records the bot's latest decision for a thread so the inbox UI can show why it is
+// (or isn't) replying, and since when. Returns the timestamp it stamped.
+export function setAiStatus(convId, status) {
+  const at = new Date().toISOString();
+  _setAiStatus.run(status || null, at, convId);
+  return at;
 }
 
 // ---- messages ----
