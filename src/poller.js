@@ -206,6 +206,10 @@ async function pollOnce() {
 }
 
 export function startPoller() {
+  if (String(process.env.POLLER_ENABLED || '').toLowerCase() === 'false') {
+    console.log('[poll] ব্যাকআপ পোলার বন্ধ (webhook-only মোড) — চালু করতে POLLER_ENABLED=true দিন।');
+    return;
+  }
   const run = async () => {
     if (running) return;
     running = true;
