@@ -54,12 +54,19 @@ export function storeMessages(pageId, convId, msgs, opts = {}) {
   for (const m of sorted) {
     const fromPage = m.from && m.from.id === pageId ? 1 : 0;
     const atts = m.attachments && m.attachments.data ? m.attachments.data : null;
+    const text = m.message || '';
+    // A page-side message newly seen here is a human agent reply (the bot's own
+    // sends are already stored under their mid, so they dedupe). Facebook's
+    // ad-click story ("… replied to an ad") is a system marker, not an agent reply.
+    let senderType = fromPage ? 'admin' : 'customer';
+    if (fromPage && /\breplied to (an|your) ad\b/i.test(text)) senderType = 'system';
     const inserted = insertMessageIfNew({
       mid: m.id,
       conversation_id: convId,
       page_id: pageId,
       from_page: fromPage,
-      text: m.message || '',
+      sender_type: senderType,
+      text,
       attachments: atts ? JSON.stringify(atts) : null,
       created_time: m.created_time,
     });
@@ -70,7 +77,8 @@ export function storeMessages(pageId, convId, msgs, opts = {}) {
         conversation_id: convId,
         page_id: pageId,
         from_page: fromPage,
-        text: m.message || '',
+        sender_type: senderType,
+        text,
         attachments: atts,
         created_time: m.created_time,
       });

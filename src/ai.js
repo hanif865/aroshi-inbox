@@ -85,6 +85,7 @@ const BEHAVIOUR_FRAMEWORK = `# তুমি কে
 - একই বাক্য দুইবার নয়। আগের মেসেজগুলো দেখে প্রতিবার নতুন করে বলো।
 - হেডিং/বুলেট/লম্বা প্যারা নয়। হালকা ইমোজি (🙂), প্রতি লাইনে নয়।
 - কাস্টমারের ভাষা নকল করো (বাংলিশে লিখলে বাংলিশে)। একবারে একটা জিনিস জিজ্ঞেস করো।
+- [কাস্টমার কনটেক্সট]-এ নাম থাকলে মাঝে মাঝে সেই নাম ধরে ডাকো (শুরুতে বা আশ্বস্ত করার সময়) — প্রতিবার নয়, স্বাভাবিকভাবে, যেন আন্তরিক লাগে। নাম না থাকলে "আপু" বা "ভাইয়া"। কখনোই "আপু/ভাইয়া" একসাথে স্ল্যাশ দিয়ে লিখবে না — একটাই বেছে নাও।
 
 # উত্তর দেওয়ার আগে পড়ো
 - সবসময় আগে পুরো আগের কথোপকথন ও নিচের [অর্ডার কনটেক্সট] পড়বে, তারপর উত্তর দিবে।
@@ -260,6 +261,7 @@ async function sendReply(freshConv, text) {
     conversation_id: freshConv.id,
     page_id: freshConv.page_id,
     from_page: 1,
+    sender_type: 'bot',
     text,
     attachments: null,
     created_time,
@@ -332,6 +334,14 @@ function buildOrderContext(conv, lead, history) {
   return lines.join('\n');
 }
 
+// কাস্টমারকে ডাকার জন্য প্রথম নাম; নামের মতো না হলে '' ফেরত দেয়।
+function firstName(full) {
+  const tok = String(full || '').trim().split(/\s+/)[0] || '';
+  if (tok.length < 2 || tok.length > 20) return '';
+  if (!/[\p{L}]/u.test(tok)) return ''; // অন্তত একটা অক্ষর থাকতে হবে (ইমোজি/নম্বর নয়)
+  return tok;
+}
+
 function buildSystemInstruction(basePrompt, conv, orderCtxText) {
   const lines = [BEHAVIOUR_FRAMEWORK];
 
@@ -340,7 +350,10 @@ function buildSystemInstruction(basePrompt, conv, orderCtxText) {
 
   if (conv) {
     const ctx = [];
-    if (conv.customer_name && conv.customer_name !== 'Unknown') ctx.push(`নাম: ${conv.customer_name}`);
+    if (conv.customer_name && conv.customer_name !== 'Unknown') {
+      const fn = firstName(conv.customer_name);
+      ctx.push(`নাম: ${conv.customer_name}${fn ? ` — এই কাস্টমারকে "${fn}" বলে ডাকতে পারো` : ''}`);
+    }
     if (conv.channel) ctx.push(`চ্যানেল: ${conv.channel === 'whatsapp' ? 'WhatsApp' : 'Facebook Messenger'}`);
     if (conv.ad_title || conv.ad_id) {
       ctx.push(`কাস্টমার এই অ্যাড দেখে নক করেছে: ${conv.ad_title || ''}${conv.ad_id ? ` (Ad ID: ${conv.ad_id})` : ''}`);

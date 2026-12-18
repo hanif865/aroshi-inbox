@@ -2083,3 +2083,12 @@ table.orders .save:hover { background: var(--accent-700); }
 }
 
 .ai-hint { display: block; margin-top: 4px; font-size: 11px; color: var(--muted); line-height: 1.4; }
+
+/* Bot vs admin vs auto-nudge tag on outgoing messages */
+.msg-tag { display: inline-block; font-size: 10px; font-weight: 600; margin-bottom: 4px; padding: 1px 7px; border-radius: 8px; letter-spacing: .2px; }
+.msg-tag.bot { background: #e8f0fe; color: #1a56db; }
+.msg-tag.admin { background: #e6f4ea; color: #137333; }
+.msg-tag.nudge { background: #fef3e2; color: #b25e02; }
+/* Facebook "replied to an ad" style system marker — centered, not a page bubble */
+.msg-row.system { display: flex; justify-content: center; margin: 6px 0; }
+.msg-row.system .sys-note { font-size: 11px; color: var(--muted); background: rgba(0,0,0,.05); padding: 3px 12px; border-radius: 10px; max-width: 80%; text-align: center; }

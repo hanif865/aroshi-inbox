@@ -46,7 +46,7 @@ async function runNudgeCycle(s) {
       await sendTextMessage(page, c.customer_id, text);
       const created_time = new Date().toISOString();
       const mid = 'nudge_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
-      const msg = { mid, conversation_id: c.id, page_id: c.page_id, from_page: 1, text, attachments: null, created_time };
+      const msg = { mid, conversation_id: c.id, page_id: c.page_id, from_page: 1, sender_type: 'nudge', text, attachments: null, created_time };
       insertMessageIfNew(msg);
       touchConversationOnSend(c.id, text, created_time);
       broadcast('message', { conversation_id: c.id, page_id: c.page_id, channel: 'messenger', messages: [msg], incoming_count: 0 });

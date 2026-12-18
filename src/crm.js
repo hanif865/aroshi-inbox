@@ -197,6 +197,7 @@ export async function handleSafeCommerceEvent(payload) {
       conversation_id: convId,
       page_id: pageId,
       from_page: 1,
+      sender_type: 'bot',
       text: d.message,
       attachments: null,
       created_time,

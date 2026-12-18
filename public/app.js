@@ -2169,12 +2169,23 @@ function attachmentNode(att) {
 function isSameGroup(prev, curr) {
   if (!prev || !curr) return false;
   if (Boolean(prev.from_page) !== Boolean(curr.from_page)) return false;
+  if ((prev.sender_type || '') !== (curr.sender_type || '')) return false;
   if (dateKey(prev.created_time) !== dateKey(curr.created_time)) return false;
   const diffMs = Math.abs(new Date(curr.created_time) - new Date(prev.created_time));
   return diffMs < 3 * 60 * 1000; // within 3 minutes
 }
 
+const TAG_LABEL = { bot: '🤖 বট', admin: '👤 এডমিন', nudge: '🔔 অটো' };
+
 function buildMessageRow(m, prevMsg, isNew) {
+  const isSystemStory = m.sender_type === 'system'
+    || (m.from_page && /\breplied to (an|your) ad\b/i.test(m.text || ''));
+  if (isSystemStory) {
+    const note = el('div', 'msg-row system');
+    note.dataset.mid = m.mid;
+    note.appendChild(el('span', 'sys-note', 'ℹ️ ' + (m.text || 'সিস্টেম নোটিশ')));
+    return note;
+  }
   const dir = m.from_page ? 'out' : 'in';
   const samePrev = isSameGroup(prevMsg, m);
   let cls = `msg-row ${dir}`;
@@ -2185,6 +2196,10 @@ function buildMessageRow(m, prevMsg, isNew) {
   row.dataset.mid = m.mid;
 
   const bubble = el('div', 'msg');
+
+  if (m.from_page && !samePrev && TAG_LABEL[m.sender_type]) {
+    bubble.appendChild(el('div', 'msg-tag ' + m.sender_type, TAG_LABEL[m.sender_type]));
+  }
 
   if (m.attachments && Array.isArray(m.attachments)) {
     for (const att of m.attachments) bubble.appendChild(attachmentNode(att));

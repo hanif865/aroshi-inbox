@@ -147,6 +147,7 @@ ensureColumn('conversations', 'ad_url', 'TEXT');
 ensureColumn('conversations', 'ad_photo', 'TEXT');
 ensureColumn('conversations', 'ad_source', 'TEXT');
 ensureColumn('messages', 'page_id', 'TEXT');
+ensureColumn('messages', 'sender_type', 'TEXT'); // customer | bot | admin | nudge | system
 ensureColumn('leads', 'page_id', 'TEXT');
 ensureColumn('leads', 'channel', "TEXT DEFAULT 'messenger'");
 ensureColumn('leads', 'ad_id', 'TEXT');
@@ -356,8 +357,8 @@ export function pauseConversationAiUntil(convId, untilIso) {
 
 // ---- messages ----
 const _insMsg = db.prepare(`
-INSERT OR IGNORE INTO messages (mid, conversation_id, page_id, from_page, text, attachments, created_time)
-VALUES (@mid, @conversation_id, @page_id, @from_page, @text, @attachments, @created_time)
+INSERT OR IGNORE INTO messages (mid, conversation_id, page_id, from_page, sender_type, text, attachments, created_time)
+VALUES (@mid, @conversation_id, @page_id, @from_page, @sender_type, @text, @attachments, @created_time)
 `);
 export function insertMessageIfNew(m) {
   const info = _insMsg.run({
@@ -365,6 +366,7 @@ export function insertMessageIfNew(m) {
     conversation_id: m.conversation_id,
     page_id: m.page_id || '',
     from_page: m.from_page ? 1 : 0,
+    sender_type: m.sender_type || (m.from_page ? 'admin' : 'customer'),
     text: m.text || '',
     attachments: m.attachments || null,
     created_time: m.created_time || new Date().toISOString(),
@@ -373,8 +375,8 @@ export function insertMessageIfNew(m) {
 }
 
 const _getMsgs = db.prepare(`
-SELECT mid, conversation_id, page_id, from_page, text, attachments, created_time FROM (
-  SELECT mid, conversation_id, page_id, from_page, text, attachments, created_time, rowid AS _rid
+SELECT mid, conversation_id, page_id, from_page, sender_type, text, attachments, created_time FROM (
+  SELECT mid, conversation_id, page_id, from_page, sender_type, text, attachments, created_time, rowid AS _rid
   FROM messages
   WHERE conversation_id = ?
   ORDER BY created_time DESC, rowid DESC
