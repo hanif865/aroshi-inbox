@@ -1,5 +1,6 @@
 // Thin wrapper around the Facebook Graph API (Messenger), per page.
 import { GRAPH_VERSION } from './config.js';
+import { OWN_TAG } from './ownSends.js';
 
 const V = GRAPH_VERSION;
 const BASE = 'https://graph.facebook.com';
@@ -109,15 +110,33 @@ export async function sendTextMessage(page, psid, text, options = []) {
 
 // Product cards side by side. Each: { title, subtitle, image_url?, buttons: [{ title, payload }] }
 export async function sendCardsMessage(page, psid, cards) {
+  return postMessage(page, psid, { messaging_type: 'RESPONSE', message: cardsPayload(cards) });
+}
+
+function cardsPayload(cards) {
   const elements = cards.slice(0, 10).map((c) => ({
     title: c.title.slice(0, 80),
     subtitle: c.subtitle.slice(0, 80),
     ...(c.image_url ? { image_url: c.image_url } : {}),
     ...(c.buttons.length ? { buttons: c.buttons.map((b) => ({ type: 'postback', title: b.title.slice(0, 20), payload: b.payload })) } : {}),
   }));
-  return postMessage(page, psid, {
-    messaging_type: 'RESPONSE',
-    message: { attachment: { type: 'template', payload: { template_type: 'generic', elements } } },
+  return { attachment: { type: 'template', payload: { template_type: 'generic', elements } } };
+}
+
+// ---- posts and comments ----
+export async function fetchPost(page, postId) {
+  return graphGet(`${BASE}/${V}/${encodeURIComponent(postId)}?fields=message,permalink_url,full_picture&access_token=${encodeURIComponent(page.token)}`);
+}
+
+export async function replyToComment(page, commentId, message) {
+  return postJson(`${BASE}/${V}/${encodeURIComponent(commentId)}/comments?access_token=${encodeURIComponent(page.token)}`, { message });
+}
+
+// The single private message Facebook allows per comment. Returns { recipient_id, message_id }.
+export async function sendPrivateReply(page, commentId, { text, cards }) {
+  return postJson(`${BASE}/${V}/${page.id}/messages?access_token=${encodeURIComponent(page.token)}`, {
+    recipient: { comment_id: commentId },
+    message: { ...(cards ? cardsPayload(cards) : { text }), metadata: OWN_TAG },
   });
 }
 
@@ -128,8 +147,10 @@ export async function sendSenderAction(page, psid, action) {
 
 async function postMessage(page, psid, payload) {
   if (!psid) throw new Error('কাস্টমার আইডি পাওয়া যায়নি।');
-  const url = `${BASE}/${V}/${page.id}/messages?access_token=${encodeURIComponent(page.token)}`;
-  const body = { recipient: { id: psid }, ...payload };
+  return postJson(`${BASE}/${V}/${page.id}/messages?access_token=${encodeURIComponent(page.token)}`, { recipient: { id: psid }, ...payload });
+}
+
+async function postJson(url, body) {
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

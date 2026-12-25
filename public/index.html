@@ -54,6 +54,13 @@
           </svg>
           <span class="tl">অর্ডার</span>
         </button>
+        <button data-tab="comments" class="tab">
+          <svg class="ti-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 4h16v12H9l-5 4z"/><path d="M8 9h8M8 12h5"/>
+          </svg>
+          <span class="tl">কমেন্ট</span>
+          <span id="commentBadge" class="tab-badge hidden">0</span>
+        </button>
         <button data-tab="products" class="tab">
           <svg class="ti-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/>
@@ -382,7 +389,7 @@
 
           <div class="channel-section">
             <h3 style="margin:0 0 8px">🔗 রিয়েল-টাইম Messenger Webhook</h3>
-            <p class="muted small" style="margin:0 0 10px">Meta App → Messenger → Webhooks-এ নিচের Callback URL ও Verify Token বসান, তারপর পেজটিকে <code>messages, messaging_postbacks, message_echoes, messaging_referrals</code> ফিল্ডে সাবস্ক্রাইব করুন। এতে মেসেজ সাথে সাথে আসে, স্টাফের রিপ্লাই ও অ্যাড-সোর্স ধরা পড়ে। (পোলিং ব্যাকআপ হিসেবে চালু থাকে।)</p>
+            <p class="muted small" style="margin:0 0 10px">Meta App → Messenger → Webhooks-এ নিচের Callback URL ও Verify Token বসান, তারপর পেজটিকে <code>messages, messaging_postbacks, message_echoes, messaging_referrals</code> ফিল্ডে সাবস্ক্রাইব করুন। কমেন্টের উত্তর চাইলে <code>feed</code>-ও দিন। এতে মেসেজ সাথে সাথে আসে, স্টাফের রিপ্লাই ও অ্যাড-সোর্স ধরা পড়ে। (পোলিং ব্যাকআপ হিসেবে চালু থাকে।)</p>
             <div class="ref-box">
               <div><strong>Callback URL:</strong> <code id="whUrl"></code></div>
               <div><strong>Verify Token:</strong> <code id="whToken"></code></div>
@@ -413,6 +420,41 @@
     </section>
 
     <!-- CRM / Order integration (SafeCommerce) -->
+    <section id="tab-comments" class="tabpane hidden">
+      <div class="channels-page">
+        <div class="channel-section">
+          <div class="channel-section-head">
+            <div>
+              <h2>💬 ফেসবুক কমেন্ট</h2>
+              <p class="muted">পোস্টের পণ্য বুঝে কমেন্টে উত্তর দেয়, আর ইনবক্সে সেই পণ্যের কার্ড পাঠায়।</p>
+            </div>
+          </div>
+          <div class="mode-row" id="commentModes" role="radiogroup" aria-label="কমেন্টের মোড"></div>
+          <div id="commentModeErr" class="err" role="alert"></div>
+          <details class="comment-try">
+            <summary>🧪 আগে পরীক্ষা করে দেখুন (ফেসবুকে কিছু যাবে না)</summary>
+            <form id="commentTryForm" class="ai-form">
+              <div class="ai-field"><label for="commentTryPost">পোস্টের লেখা</label><textarea id="commentTryPost" rows="2" maxlength="2000"></textarea></div>
+              <div class="ai-field"><label>পোস্টে কোন পণ্য আছে</label><div id="commentTryProducts" class="pr-checks"></div></div>
+              <div class="ai-field"><label for="commentTryText">কাস্টমারের কমেন্ট</label><input id="commentTryText" type="text" maxlength="500" placeholder="দাম কত?" required /></div>
+              <div class="ai-form-actions"><button type="submit" id="commentTryBtn" class="btn-primary">উত্তর দেখুন</button></div>
+              <div id="commentTryOut" class="comment-try-out" role="status"></div>
+            </form>
+          </details>
+        </div>
+        <div class="channel-section">
+          <div class="channel-section-head">
+            <h2>কমেন্টগুলো</h2>
+            <div id="commentFilter" class="comment-filter">
+              <button type="button" class="ghost" data-f="todo">দেখা দরকার</button>
+              <button type="button" class="ghost" data-f="all">সব</button>
+            </div>
+          </div>
+          <div id="commentList" class="comment-list"></div>
+        </div>
+      </div>
+    </section>
+
     <section id="tab-products" class="tabpane hidden">
       <div class="channels-page">
         <div class="channel-section">
@@ -485,6 +527,8 @@
               <div id="pr-thumbs" class="pr-thumbs"></div>
               <input id="pr-files" type="file" accept="image/jpeg,image/png,image/webp,image/gif,video/mp4" multiple />
             </div>
+            <div class="ai-field"><label>এর সাথে আর কী মানায়</label><div id="pr-related" class="pr-checks"></div>
+              <small class="ai-hint">অর্ডার নেওয়ার সময় এজেন্ট একবার এগুলোর কথা বলবে। সর্বোচ্চ ৫টা।</small></div>
             <div class="ai-field"><label>কোন চ্যানেলে বিক্রি হয়</label><div id="pr-pages" class="pr-checks"></div>
               <small class="ai-hint">কোনোটা না বাছলে সব চ্যানেলে।</small></div>
             <div class="pr-checks">
@@ -646,6 +690,7 @@
   <div id="toastStack" class="toast-stack" aria-live="polite"></div>
 
   <script src="products.js"></script>
+  <script src="comments.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

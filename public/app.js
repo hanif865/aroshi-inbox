@@ -235,6 +235,7 @@ async function showApp() {
   await Promise.all([loadPages(), loadQuickReplies(), loadAiSettings()]);
   startInbox();
   connectSSE();
+  loadComments(); // the badge, and the product names shown under customers' pictures
   clearInterval(state.windowTimer);
   state.windowTimer = setInterval(() => {
     if (state.activeConv) {
@@ -303,6 +304,20 @@ function connectSSE() {
       }
       loadConversations();
     });
+
+    es.addEventListener('message_update', (e) => {
+      let data;
+      try { data = JSON.parse(e.data); } catch { return; }
+      if (data.conversation_id !== state.activeConv) return;
+      const i = state.threadMsgs.findIndex((m) => m.mid === data.mid);
+      const row = [...document.querySelectorAll('#msgs .msg-row')].find((r) => r.dataset.mid === data.mid);
+      if (i < 0 || !row) return;
+      Object.assign(state.threadMsgs[i], data);
+      row.replaceWith(buildMessageRow(state.threadMsgs[i], state.threadMsgs[i - 1], false));
+      if (state.pinnedToBottom) scrollThreadBottom(false);
+    });
+
+    es.addEventListener('comment', () => loadComments());
 
     es.addEventListener('read', () => {
       loadConversations();
@@ -782,14 +797,18 @@ function switchTab(tab) {
   $('#tab-ai').classList.toggle('hidden', tab !== 'ai');
   $('#tab-crm').classList.toggle('hidden', tab !== 'crm');
   $('#tab-products').classList.toggle('hidden', tab !== 'products');
+  $('#tab-comments').classList.toggle('hidden', tab !== 'comments');
   if (tab === 'orders') loadLeads();
   if (tab === 'pages') { loadWaAccounts(); loadPagesAdmin(); }
   if (tab === 'ai') { loadPages().then(() => loadAiSettings(true)); loadNudgeSettings(); }
   if (tab === 'crm') loadCrmSettings();
   if (tab === 'products') loadShop();
+  if (tab === 'comments') loadComments();
 }
 
 document.querySelectorAll('.tab').forEach((btn) => {
+  btn.title = btn.querySelector('.tl').textContent; // the menu shows only icons on narrow screens
+  btn.setAttribute('aria-label', btn.title);
   btn.addEventListener('click', () => switchTab(btn.dataset.tab));
 });
 
@@ -2298,7 +2317,7 @@ function attachmentNode(att) {
     });
     img.addEventListener('click', () => openLightbox(proxied));
     wrap.appendChild(img);
-  } else if (mime.startsWith('audio')) {
+  } else if (mime.startsWith('audio') || /^audioclip/i.test(att.name || '')) {
     const a = el('audio');
     a.controls = true;
     a.src = proxied;
@@ -2356,7 +2375,9 @@ function buildMessageRow(m, prevMsg, isNew) {
   }
 
   const atts = Array.isArray(m.attachments) ? m.attachments : [];
+  if (m.quoted) bubble.appendChild(quoteNode(m.quoted));
   for (const att of atts) if (att.type !== 'options') bubble.appendChild(attachmentNode(att));
+  for (const u of m.understood || []) bubble.appendChild(understoodNode(u));
   if (m.text) {
     const txt = el('span', 'msg-text');
     appendLinkifiedText(txt, m.text);

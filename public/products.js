@@ -31,20 +31,23 @@ async function loadShop() {
   renderProducts();
 }
 
-function renderAgentModes() {
-  const { shop } = shopState;
-  const box = $('#agentModes');
+function renderModeCards(box, modes, current, onPick) {
   box.innerHTML = '';
-  for (const [mode, title, help] of AGENT_MODES) {
-    const b = el('button', 'mode-card' + (shop.agent_mode === mode ? ' on ' + mode : ''));
+  for (const [mode, title, help] of modes) {
+    const b = el('button', 'mode-card' + (current === mode ? ' on ' + mode : ''));
     b.type = 'button';
     b.setAttribute('role', 'radio');
-    b.setAttribute('aria-checked', String(shop.agent_mode === mode));
+    b.setAttribute('aria-checked', String(current === mode));
     b.appendChild(el('strong', null, title));
     b.appendChild(el('span', null, help));
-    b.addEventListener('click', () => setAgentMode(mode));
+    b.addEventListener('click', () => onPick(mode));
     box.appendChild(b);
   }
+}
+
+function renderAgentModes() {
+  const { shop } = shopState;
+  renderModeCards($('#agentModes'), AGENT_MODES, shop.agent_mode, setAgentMode);
   const miss = $('#agentMissing');
   miss.classList.toggle('hidden', !shop.missing.length);
   miss.textContent = shop.missing.length ? 'এজেন্ট চালু করার আগে দরকার: ' + shop.missing.join(', ') : '';
@@ -151,6 +154,11 @@ function openProductForm(p) {
     lab.append(box, ' ' + pg.name);
     pages.appendChild(lab);
   }
+  const related = $('#pr-related');
+  related.innerHTML = '';
+  const others = shopState.products.filter((x) => x.id !== shopState.editing);
+  for (const x of others) related.appendChild(checkbox(x.name, x.id, (v.related || []).includes(x.id)));
+  if (!others.length) related.appendChild(el('span', 'muted', 'আরেকটা প্রোডাক্ট যোগ করলে এখানে বাছতে পারবেন।'));
   if (!state.pages.length) pages.appendChild(el('span', 'muted', 'এখনো কোনো চ্যানেল যোগ করা হয়নি।'));
   renderThumbs();
   $('#productForm').classList.remove('hidden');
@@ -175,6 +183,24 @@ function renderThumbs() {
   });
 }
 
+// Phone photos are far bigger than a card needs, and very big ones cannot be compared with
+// what customers send. Anything the browser cannot read goes up unchanged.
+async function shrinkPhoto(file) {
+  if (!/^image\/(jpeg|png|webp)$/.test(file.type)) return file;
+  try {
+    const pic = await createImageBitmap(file);
+    const scale = Math.min(1, 1600 / Math.max(pic.width, pic.height));
+    if (scale === 1 && file.size < 1024 * 1024) return file;
+    const c = document.createElement('canvas');
+    c.width = Math.round(pic.width * scale); c.height = Math.round(pic.height * scale);
+    const g = c.getContext('2d');
+    g.fillStyle = '#fff';
+    g.fillRect(0, 0, c.width, c.height);
+    g.drawImage(pic, 0, 0, c.width, c.height);
+    return await new Promise((done) => c.toBlob((b) => done(b || file), 'image/jpeg', 0.88));
+  } catch { return file; }
+}
+
 async function uploadProductFiles(fileList) {
   const err = $('#productErr');
   err.textContent = '';
@@ -183,7 +209,7 @@ async function uploadProductFiles(fileList) {
     for (const file of fileList) {
       if (shopState.files.length >= 10) { err.textContent = 'সর্বোচ্চ ১০টা ফাইল রাখা যায়।'; break; }
       if (file.size > 20 * 1024 * 1024) { err.textContent = `${file.name} ২০ MB-র বেশি বড়।`; continue; }
-      const res = await api('/api/products/files', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file });
+      const res = await api('/api/products/files', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: await shrinkPhoto(file) });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) { err.textContent = `${file.name}: ${data.error || 'আপলোড হয়নি'}`; continue; }
       shopState.files.push(data.file);
@@ -239,6 +265,7 @@ document.addEventListener('DOMContentLoaded', () => {
         name: $('#pr-name').value, code: $('#pr-code').value, price: $('#pr-price').value, qty_prices: $('#pr-bundles').value,
         sizes: $('#pr-sizes').value, colors: $('#pr-colors').value, description: $('#pr-desc').value, keywords: $('#pr-keys').value,
         guide: $('#pr-guide').value, video_url: $('#pr-video').value, files: shopState.files,
+        related: [...document.querySelectorAll('#pr-related input:checked')].map((x) => x.value),
         page_ids: [...document.querySelectorAll('#pr-pages input:checked')].map((x) => x.value),
         in_stock: $('#pr-stock').checked, active: $('#pr-active').checked,
       });
@@ -249,6 +276,26 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 // ---------- inside a chat ----------
+// What the agent made of a voice message or picture, so staff need not open the file.
+function understoodNode(u) {
+  const names = (u.refs || []).map((r) => (shopState.products.find((p) => 'P' + p.id === r) || {}).name || r).join(', ');
+  const text = u.kind === 'voice'
+    ? '🎙️ ' + (u.text || 'কথা বোঝা যায়নি')
+    : '👁️ ' + (u.match === 'exact' ? 'মিলেছে: ' + names : u.match === 'similar' ? 'কাছাকাছি: ' + names : 'কোনো পণ্যের সাথে মেলেনি') + (u.seen ? ` (${u.seen})` : '');
+  return el('div', 'msg-understood', text);
+}
+
+function quoteNode(q) {
+  const b = el('button', 'msg-quote', q.text || '[মেসেজ]');
+  b.type = 'button';
+  b.title = 'যে মেসেজের উত্তরে লেখা';
+  b.addEventListener('click', () => {
+    const row = [...document.querySelectorAll('#msgs .msg-row')].find((r) => r.dataset.mid === q.mid);
+    if (row) row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  });
+  return b;
+}
+
 const inPractice = () => state.activeConv === 'practice_chat';
 
 // In the practice chat a button does what it does for a customer; elsewhere it only shows

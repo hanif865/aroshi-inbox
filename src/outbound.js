@@ -9,6 +9,7 @@ import { registerOwnSend } from './ownSends.js';
 import { DETAILS_TITLE, WANT_TITLE, bn, priceText } from './catalog.js';
 
 export const PRODUCT_DIR = path.join(path.dirname(path.resolve(process.env.DB_PATH || './data/inbox.db')), 'uploads', 'products');
+export const UPLOAD_DIR = path.dirname(PRODUCT_DIR);
 fs.mkdirSync(PRODUCT_DIR, { recursive: true });
 
 const MIME = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', mp4: 'video/mp4' };
@@ -72,7 +73,7 @@ export async function sendText(conv, text, options = []) {
   record(conv, result, { text: full, attachments: options.length ? [{ type: 'options', options }] : null });
 }
 
-export async function sendFile(conv, file, caption = '') {
+export async function sendFile(conv, file, { caption = '', product } = {}) {
   const mimeType = mimeOfFile(file);
   const buffer = fs.readFileSync(path.join(PRODUCT_DIR, path.basename(file)));
   const result = await deliver(conv, {
@@ -84,44 +85,51 @@ export async function sendFile(conv, file, caption = '') {
   const isVideo = mimeType.startsWith('video/');
   record(conv, result, {
     text: conv.channel === 'whatsapp' ? caption : '',
-    attachments: [{ mime_type: mimeType, name: file, file_url: url, ...(isVideo ? { video_data: { url } } : { image_data: { url } }) }],
+    attachments: [{ mime_type: mimeType, name: file, file_url: url, ...(product ? { product: { ref: product.id, title: product.name } } : {}), ...(isVideo ? { video_data: { url } } : { image_data: { url } }) }],
     preview: isVideo ? '[ভিডিও]' : '[ছবি]',
   });
 }
 
 const firstPhoto = (p) => p.files.find((f) => !f.endsWith('.mp4'));
 
+export const priceList = (products) => products.map((p, i) => `${bn(i + 1)}. ${p.name} — ${priceText(p)}`).join('\n');
+
+export const cardsOf = (products) => products.map((p) => ({
+  ref: p.id,
+  title: p.name,
+  subtitle: priceText(p) + (p.sizes.length ? ` · সাইজ ${p.sizes.join(', ')}` : ''),
+  image: firstPhoto(p) ? productFileUrl(firstPhoto(p)) : '',
+  buttons: [
+    { title: WANT_TITLE, payload: 'AI_WANT:' + p.id },
+    { title: DETAILS_TITLE, payload: 'AI_MORE:' + p.id },
+  ],
+}));
+// Facebook has to fetch the pictures itself, so it needs full addresses.
+export function publicCards(cards) {
+  const base = getShopSettings().public_url;
+  return cards.map((c) => ({ ...c, image_url: base && c.image ? base + c.image : '' }));
+}
+
 export async function sendProductCards(conv, products) {
   // WhatsApp has no cards: one photo per product with the details as its caption.
   if (conv.channel === 'whatsapp') {
     for (const p of products) {
       const caption = `*${p.name}*\n${priceText(p)}`;
-      if (firstPhoto(p)) await sendFile(conv, firstPhoto(p), caption);
+      if (firstPhoto(p)) await sendFile(conv, firstPhoto(p), { caption, product: p });
       else await sendText(conv, caption);
     }
     return;
   }
-  const base = getShopSettings().public_url;
-  const cards = products.map((p) => ({
-    ref: p.id,
-    title: p.name,
-    subtitle: priceText(p) + (p.sizes.length ? ` · সাইজ ${p.sizes.join(', ')}` : ''),
-    image: firstPhoto(p) ? productFileUrl(firstPhoto(p)) : '',
-    buttons: [
-      { title: WANT_TITLE, payload: 'AI_WANT:' + p.id },
-      { title: DETAILS_TITLE, payload: 'AI_MORE:' + p.id },
-    ],
-  }));
+  const cards = cardsOf(products);
   let result;
   try {
     result = await deliver(conv, {
-      messenger: (page) => sendCardsMessage(page, conv.customer_id,
-        cards.map((c) => ({ ...c, image_url: base && c.image ? base + c.image : '' }))),
+      messenger: (page) => sendCardsMessage(page, conv.customer_id, publicCards(cards)),
     });
   } catch (e) {
     // Facebook refused the cards: the customer still gets every name and price.
     console.error(`[ai:${conv.id}] product cards failed, sending text:`, e.message);
-    return sendText(conv, products.map((p, i) => `${bn(i + 1)}. ${p.name} — ${priceText(p)}`).join('\n'));
+    return sendText(conv, priceList(products));
   }
   record(conv, result, { attachments: [{ type: 'product_cards', cards }], preview: '[প্রোডাক্ট কার্ড]' });
 }

@@ -23,6 +23,8 @@ import {
   incrementLocalUnread,
   getConversation,
   setConversationAdInfo,
+  setMessageReplyTo,
+  quotePreview,
 } from './db.js';
 import { extractPhone } from './poller.js';
 import { broadcast } from './events.js';
@@ -203,6 +205,13 @@ function extractWaAdReply(content) {
   };
 }
 
+// The message this one was written in reply to, if any.
+function quotedMid(accountId, content) {
+  const kind = ['extendedTextMessage', 'imageMessage', 'videoMessage', 'audioMessage', 'documentMessage'].find((k) => content[k]);
+  const id = kind && content[kind].contextInfo && content[kind].contextInfo.stanzaId;
+  return id ? `wa_${accountId}_${id}` : '';
+}
+
 async function handleIncomingWaMessage(accountId, sock, m, { isLive = true } = {}) {
   try {
     if (!m || !m.key || !m.message) return;
@@ -315,6 +324,9 @@ async function handleIncomingWaMessage(accountId, sock, m, { isLive = true } = {
       created_time: createdTime,
     });
 
+    const replyTo = inserted ? quotedMid(accountId, content) : '';
+    if (replyTo) setMessageReplyTo(mid, replyTo);
+
     if (inserted) {
       if (isLive && !fromPage) {
         incrementLocalUnread(convId, 1);
@@ -332,6 +344,7 @@ async function handleIncomingWaMessage(accountId, sock, m, { isLive = true } = {
             sender_type: senderType,
             text,
             attachments,
+            quoted: quotePreview(replyTo),
             created_time: createdTime,
           }],
           incoming_count: fromPage ? 0 : 1,

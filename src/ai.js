@@ -1,5 +1,4 @@
 // Dual-provider AI Auto-Reply Engine (Google Gemini via @google/genai + OpenAI ChatGPT).
-import { GoogleGenAI } from '@google/genai';
 import {
   closeOpenOrder,
   confirmOpenOrder,
@@ -9,6 +8,7 @@ import {
   getCrmSettingsRaw,
   getLastConfirmedOrder,
   getLeadByConversation,
+  getMessage,
   getMessages,
   getOpenOrder,
   getRecoverableConversations,
@@ -25,6 +25,8 @@ import { AGENT_SCHEMA, leadNote, planReply, teamNoteText } from './agent.js';
 import { CHANGE_TITLE, CONFIRM_TITLE, isConfirmText, mergeOrder, missingFields, orderNumber, orderTotals, receiptText, summaryHash, summaryText } from './catalog.js';
 import { noteForTeam, registerWaSenders, sendFile, sendProductCards, sendText, showTyping } from './outbound.js';
 import { syncLeadToCrm } from './crm.js';
+import { generateAiText } from './llm.js';
+import { hasUnreadMedia, understandMedia } from './media.js';
 
 const pendingTimers = new Map(); // convId -> Timeout
 const inFlight = new Set();      // convId currently generating/sending
@@ -76,6 +78,20 @@ export function markHumanReplied(convId) {
   }
 }
 
+// Which model answers for a channel, whether or not the bot is switched on there.
+export function aiForChannel(channelId) {
+  const settings = getAiSettingsRaw();
+  const cfg = getChannelAiConfig(channelId) || {};
+  const provider = cfg.provider || settings.provider || 'gemini';
+  return {
+    on: !!settings.enabled && !!cfg.enabled,
+    provider,
+    apiKey: provider === 'openai' ? settings.openai_api_key : settings.gemini_api_key,
+    model: cfg.model || (provider === 'openai' ? settings.openai_model : settings.gemini_model),
+    systemPrompt: (cfg.system_prompt || '').trim() || (settings.system_prompt || '').trim(),
+  };
+}
+
 function shouldAiReply(conv) {
   if (!conv || !conv.customer_id) return { ok: false, reason: 'no_conv' };
   const settings = getAiSettingsRaw();
@@ -90,16 +106,9 @@ function shouldAiReply(conv) {
     return { ok: false, reason: conv.ai_status === 'complaint_handoff' ? 'complaint_handoff' : 'handover_active' };
   }
 
-  const provider = chCfg.provider || settings.provider || 'gemini';
-  const apiKey = provider === 'openai' ? settings.openai_api_key : settings.gemini_api_key;
-  if (!apiKey) return { ok: false, reason: 'missing_api_key' };
-
-  const model = chCfg.model || (provider === 'openai' ? settings.openai_model : settings.gemini_model);
-  const systemPrompt = (chCfg.system_prompt && chCfg.system_prompt.trim())
-    ? chCfg.system_prompt.trim()
-    : (settings.system_prompt || '').trim();
-
-  return { ok: true, settings, chCfg, provider, apiKey, model, systemPrompt };
+  const ai = aiForChannel(conv.page_id);
+  if (!ai.apiKey) return { ok: false, reason: 'missing_api_key' };
+  return { ...ai, ok: true, settings };
 }
 
 // Hard behavioural framework — always applied in code, so correct behaviour holds
@@ -165,8 +174,16 @@ function isTrivialMessage(text) {
 
 // Oldest-first history without Facebook's own notices ("… replied to an ad" etc.),
 // which are neither the customer's words nor a reply from us.
+// What a voice message says counts as the customer's own words.
 function realHistory(convId, limit) {
-  return getMessages(convId, limit).filter((m) => !isSystemMessage(m));
+  return getMessages(convId, limit).filter((m) => !isSystemMessage(m)).map((m) => {
+    const heard = (m.understood || []).filter((u) => u.kind === 'voice').map((u) => u.text);
+    return {
+      ...m,
+      text: [m.text, ...heard].filter(Boolean).join('\n'),
+      quoted: m.reply_to ? getMessage(m.reply_to) : null,
+    };
+  });
 }
 
 function onlyTrivialPending(history) {
@@ -207,7 +224,7 @@ function similarity(a, b) {
 }
 
 // Returns a short reason string if the reply breaks a rule, else null.
-function guardViolation(reply, { priorPageReplies = [], hasPriorPageMsg = false, prices = {} } = {}) {
+export function guardViolation(reply, { priorPageReplies = [], hasPriorPageMsg = false, prices = {} } = {}) {
   const r = (reply || '').trim();
   if (!r) return 'empty';
   if (BANNED_RE.test(r)) return 'banned-word';
@@ -329,64 +346,6 @@ function buildSystemInstruction(basePrompt, conv, orderCtxText) {
 
   lines.push('\n[আউটপুট]\nশুধু চ্যাটে পাঠানোর মতো সরাসরি বাংলা/বাংলিশ উত্তর লেখো — কোনো Markdown, কোড ব্লক বা অতিরিক্ত ব্যাখ্যা নয়।');
   return lines.join('\n');
-}
-
-async function callGemini({ apiKey, model, systemPrompt, messages, temperature = 0.6, schema }) {
-  const ai = new GoogleGenAI({ apiKey });
-  // @google/genai contents: roles are 'user' / 'model'
-  const contents = messages.map((m) => ({
-    role: m.role === 'assistant' ? 'model' : 'user',
-    parts: [{ text: m.content }],
-  }));
-  const resp = await ai.models.generateContent({
-    model: model || 'gemini-2.5-flash',
-    contents,
-    config: {
-      systemInstruction: systemPrompt,
-      temperature,
-      maxOutputTokens: schema ? 4000 : 450,
-      ...(schema ? { responseMimeType: 'application/json', responseJsonSchema: schema } : {}),
-    },
-  });
-  const text = (resp && typeof resp.text === 'string' ? resp.text : (resp && resp.text ? String(resp.text) : '')).trim();
-  if (!text) throw new Error('Gemini থেকে খালি উত্তর এসেছে');
-  return text;
-}
-
-async function callOpenAI({ apiKey, model, systemPrompt, messages, temperature = 0.6, schema }) {
-  const payload = {
-    model: model || 'gpt-4o-mini',
-    messages: [
-      { role: 'system', content: systemPrompt },
-      ...messages,
-    ],
-    temperature,
-    max_tokens: schema ? 1500 : 450,
-    ...(schema ? { response_format: { type: 'json_schema', json_schema: { name: 'agent_reply', strict: true, schema } } } : {}),
-  };
-  const res = await fetch('https://api.openai.com/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify(payload),
-  });
-  let data;
-  try { data = await res.json(); } catch { data = {}; }
-  if (!res.ok || data.error) {
-    throw new Error((data.error && data.error.message) || `OpenAI HTTP ${res.status}`);
-  }
-  const text = (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content || '').trim();
-  if (!text) throw new Error('OpenAI থেকে খালি উত্তর এসেছে');
-  return text;
-}
-
-export async function generateAiText({ provider, apiKey, model, systemPrompt, messages, temperature, schema }) {
-  if (provider === 'openai') {
-    return callOpenAI({ apiKey, model, systemPrompt, messages, temperature, schema });
-  }
-  return callGemini({ apiKey, model, systemPrompt, messages, temperature, schema });
 }
 
 export async function testAiReply({ message, provider, model, channel_id, system_prompt }) {
@@ -570,11 +529,11 @@ async function carryOut(conv, plan, shop, products) {
 async function sendProductMedia(conv, { type, product }) {
   if (type === 'guide') await sendText(conv, product.guide);
   if (type === 'photos') {
-    for (const f of product.files.filter((x) => !x.endsWith('.mp4')).slice(0, 4)) await sendFile(conv, f);
+    for (const f of product.files.filter((x) => !x.endsWith('.mp4')).slice(0, 4)) await sendFile(conv, f, { product });
     return;
   }
   const video = product.files.find((f) => f.endsWith('.mp4'));
-  if (video) await sendFile(conv, video);
+  if (video) await sendFile(conv, video, { product });
   else if (product.video_url) await sendText(conv, '🎬 ' + product.video_url);
 }
 
@@ -594,7 +553,7 @@ async function finishOrder(conv, order, shop, products) {
   try {
     const product = products.find((p) => p.id === done.items[0].product_id);
     const photo = product && product.files.find((f) => !f.endsWith('.mp4'));
-    if (photo) await sendFile(conv, photo).catch((e) => console.error(`[ai:${conv.id}] receipt photo failed:`, e.message));
+    if (photo) await sendFile(conv, photo, { product }).catch((e) => console.error(`[ai:${conv.id}] receipt photo failed:`, e.message));
     await sendText(conv, receiptText(done, shop));
   } catch (e) {
     noteForTeam(conv, `⚠️ অর্ডার নেওয়া হয়েছে, কিন্তু কাস্টমারের কাছে বিল যায়নি (${e.message})`);
@@ -614,10 +573,18 @@ async function runAiReplyForConversation(convId) {
     const check = shouldAiReply(conv);
     if (!check.ok) { recordAiStatus(convId, check.reason); return; }
 
-    const history = historyToAnswer(convId);
+    let history = historyToAnswer(convId);
     if (!history.length) return;
     // Safety guard: never reply if the very latest message is already from the page/shop
     if (history[history.length - 1].from_page) { recordAiStatus(convId, 'idle'); return; }
+    // Listen to voice messages and look at pictures first: they can change everything below.
+    if (usesAgent(conv) && hasUnreadMedia(unansweredCustomerMessages(history))) {
+      recordAiStatus(convId, 'generating');
+      showTyping(conv);
+      await understandMedia(unansweredCustomerMessages(history), check, productsForPage(conv.page_id));
+      history = historyToAnswer(convId);
+      if (!history.length || history[history.length - 1].from_page) { recordAiStatus(convId, 'idle'); return; }
+    }
     const read = new Set(history.map((m) => m.mid));
     const repliedMeanwhile = () => realHistory(convId, 10).some((m) => m.from_page && !read.has(m.mid));
 

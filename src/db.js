@@ -162,6 +162,37 @@ CREATE TABLE IF NOT EXISTS shop_settings (
 );
 INSERT OR IGNORE INTO shop_settings (id) VALUES (1);
 
+CREATE TABLE IF NOT EXISTS fb_posts (
+  id          TEXT PRIMARY KEY,
+  page_id     TEXT,
+  message     TEXT DEFAULT '',
+  permalink   TEXT DEFAULT '',
+  picture     TEXT DEFAULT '',
+  product_ids TEXT DEFAULT '[]',
+  picked_by   TEXT DEFAULT '',
+  updated_at  TEXT
+);
+
+CREATE TABLE IF NOT EXISTS fb_comments (
+  id            TEXT PRIMARY KEY,
+  page_id       TEXT,
+  post_id       TEXT,
+  user_id       TEXT DEFAULT '',
+  user_name     TEXT DEFAULT '',
+  text          TEXT DEFAULT '',
+  created_time  TEXT,
+  status        TEXT DEFAULT 'new',
+  needs_team    INTEGER DEFAULT 0,
+  public_text   TEXT DEFAULT '',
+  dm_text       TEXT DEFAULT '',
+  product_ids   TEXT DEFAULT '[]',
+  dm_sent       INTEGER DEFAULT 0,
+  error         TEXT DEFAULT '',
+  updated_at    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_fb_comments_post ON fb_comments(post_id, user_id);
+CREATE INDEX IF NOT EXISTS idx_fb_comments_time ON fb_comments(created_time);
+
 CREATE TABLE IF NOT EXISTS chat_orders (
   id              INTEGER PRIMARY KEY AUTOINCREMENT,
   conversation_id TEXT NOT NULL,
@@ -205,6 +236,10 @@ ensureColumn('conversations', 'ad_photo', 'TEXT');
 ensureColumn('conversations', 'ad_source', 'TEXT');
 ensureColumn('messages', 'page_id', 'TEXT');
 ensureColumn('messages', 'sender_type', 'TEXT'); // customer | bot | admin | nudge | system
+ensureColumn('messages', 'understood', 'TEXT');  // what a voice message says / a picture shows (see media.js)
+ensureColumn('messages', 'reply_to', 'TEXT');    // mid of the message the customer replied to
+ensureColumn('products', 'related', "TEXT DEFAULT '[]'");        // ids of products that go with this one
+ensureColumn('shop_settings', 'comment_mode', "TEXT DEFAULT 'off'"); // off | review | auto
 ensureColumn('leads', 'page_id', 'TEXT');
 ensureColumn('leads', 'channel', "TEXT DEFAULT 'messenger'");
 ensureColumn('leads', 'ad_id', 'TEXT');
@@ -475,19 +510,46 @@ export function insertMessageIfNew(m) {
 }
 
 const _getMsgs = db.prepare(`
-SELECT mid, conversation_id, page_id, from_page, sender_type, text, attachments, created_time FROM (
-  SELECT mid, conversation_id, page_id, from_page, sender_type, text, attachments, created_time, rowid AS _rid
+SELECT mid, conversation_id, page_id, from_page, sender_type, text, attachments, understood, reply_to, created_time FROM (
+  SELECT mid, conversation_id, page_id, from_page, sender_type, text, attachments, understood, reply_to, created_time, rowid AS _rid
   FROM messages
   WHERE conversation_id = ?
   ORDER BY created_time DESC, rowid DESC
   LIMIT ?
 ) ORDER BY created_time ASC, _rid ASC
 `);
+const messageRow = (m) => ({
+  ...m,
+  attachments: m.attachments ? safeParse(m.attachments) : null,
+  understood: m.understood ? safeParse(m.understood) : null,
+});
 export function getMessages(id, limit) {
-  return _getMsgs.all(id, limit || 300).map((m) => ({
-    ...m,
-    attachments: m.attachments ? safeParse(m.attachments) : null,
-  }));
+  return _getMsgs.all(id, limit || 300).map(messageRow);
+}
+
+const _getMsg = db.prepare(`SELECT * FROM messages WHERE mid = ?`);
+export function getMessage(mid) {
+  const m = _getMsg.get(String(mid));
+  return m ? messageRow(m) : null;
+}
+// A few words of the message that was replied to, for the chat window.
+export function quotePreview(mid) {
+  const m = mid ? getMessage(mid) : null;
+  if (!m) return null;
+  const att = (m.attachments || [])[0];
+  const what = !att ? '' : att.type === 'product_cards' ? '[কার্ড] ' + att.cards.map((c) => c.title).join(', ') : att.product ? '[ছবি] ' + att.product.title : '[অ্যাটাচমেন্ট]';
+  return { mid: m.mid, from_page: m.from_page, text: (m.text || what).slice(0, 160) };
+}
+export function setMessageUnderstood(mid, found) {
+  db.prepare(`UPDATE messages SET understood = ? WHERE mid = ?`).run(JSON.stringify(found), String(mid));
+}
+export function setMessageReplyTo(mid, replyTo) {
+  db.prepare(`UPDATE messages SET reply_to = ? WHERE mid = ?`).run(String(replyTo), String(mid));
+}
+// Our own send that Facebook's copy reached first: put back who sent it and what was in it.
+export function setMessageContent(mid, { text, attachments, sender_type }) {
+  db.prepare(`UPDATE messages SET text = ?, attachments = ?, sender_type = ? WHERE mid = ?`)
+    .run(text, attachments && JSON.stringify(attachments), sender_type, String(mid));
 }
 
 function safeParse(s) {
@@ -1009,6 +1071,7 @@ export function getNudgeCandidates({ minIso, maxIso, limit = 25 }) {
     WHERE COALESCE(c.channel, 'messenger') = 'messenger'
       AND c.customer_id IS NOT NULL AND c.customer_id <> ''
       AND c.last_from_page = 1
+      AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id AND m.from_page = 0)
       AND COALESCE(c.nudge_count, 0) = 0
       AND COALESCE(c.ai_paused, 0) = 0
       AND (c.ai_paused_until IS NULL OR c.ai_paused_until < ?)
@@ -1056,14 +1119,15 @@ export function saveShopSettings(f = {}) {
   // Facebook downloads card images from here, so only a real https address is useful.
   if ('public_url' in f && /^https:\/\/[^/\s]+$/.test(text(f.public_url))) next.public_url = text(f.public_url);
   if (['off', 'practice', 'live'].includes(f.agent_mode)) next.agent_mode = f.agent_mode;
-  if (next.agent_mode !== 'off') {
+  if (['off', 'review', 'auto'].includes(f.comment_mode)) next.comment_mode = f.comment_mode;
+  if (next.agent_mode !== 'off' || next.comment_mode !== 'off') {
     const missing = agentMissing(next);
     if (missing.length) throw new Error('আগে এগুলো ঠিক করুন: ' + missing.join(', '));
   }
   db.prepare(`
     UPDATE shop_settings SET agent_mode = @agent_mode, shop_name = @shop_name, default_call = @default_call,
       delivery_dhaka = @delivery_dhaka, delivery_outside = @delivery_outside, time_dhaka = @time_dhaka,
-      time_outside = @time_outside, payment_text = @payment_text, public_url = @public_url, updated_at = @updated_at
+      time_outside = @time_outside, payment_text = @payment_text, public_url = @public_url, comment_mode = @comment_mode, updated_at = @updated_at
     WHERE id = 1
   `).run({ ...next, updated_at: new Date().toISOString() });
   return getShopSettings();
@@ -1079,7 +1143,7 @@ export function agentMissing(shop = getShopSettings()) {
   return out;
 }
 
-const LIST_COLUMNS = ['sizes', 'colors', 'files', 'page_ids'];
+const LIST_COLUMNS = ['sizes', 'colors', 'files', 'page_ids', 'related'];
 function productRow(r) {
   if (!r) return null;
   const p = { ...r, in_stock: !!r.in_stock, active: !!r.active };
@@ -1117,6 +1181,7 @@ export function saveProduct(f = {}) {
     video_url: text(f.video_url, 500),
     files: JSON.stringify(list(f.files, 100).filter((x) => /^[a-z0-9]+\.(jpg|png|webp|gif|mp4)$/.test(x)).slice(0, 10)),
     page_ids: JSON.stringify(list(f.page_ids, 60)),
+    related: JSON.stringify(list(f.related, 12).map(Number).filter((n) => n > 0 && n !== Number(f.id)).slice(0, 5)),
     in_stock: f.in_stock === false ? 0 : 1,
     active: f.active === false ? 0 : 1,
     now: new Date().toISOString(),
@@ -1128,7 +1193,7 @@ export function saveProduct(f = {}) {
     const info = db.prepare(`
       UPDATE products SET name = @name, code = @code, price = @price, qty_prices = @qty_prices, sizes = @sizes,
         colors = @colors, description = @description, keywords = @keywords, guide = @guide, video_url = @video_url,
-        files = @files, page_ids = @page_ids, in_stock = @in_stock, active = @active, updated_at = @now
+        files = @files, page_ids = @page_ids, related = @related, in_stock = @in_stock, active = @active, updated_at = @now
       WHERE id = @id
     `).run(row);
     if (!info.changes) throw new Error('প্রোডাক্টটা পাওয়া যায়নি');
@@ -1136,15 +1201,69 @@ export function saveProduct(f = {}) {
   }
   const { lastInsertRowid } = db.prepare(`
     INSERT INTO products (id, name, code, price, qty_prices, sizes, colors, description, keywords, guide, video_url,
-      files, page_ids, in_stock, active, created_at, updated_at)
+      files, page_ids, related, in_stock, active, created_at, updated_at)
     VALUES (@id, @name, @code, @price, @qty_prices, @sizes, @colors, @description, @keywords, @guide, @video_url,
-      @files, @page_ids, @in_stock, @active, @now, @now)
+      @files, @page_ids, @related, @in_stock, @active, @now, @now)
   `).run(row);
   return getProduct(lastInsertRowid);
 }
 
 export function deleteProduct(id) {
   db.prepare(`DELETE FROM products WHERE id = ?`).run(Number(id));
+}
+
+// ---- Facebook posts and their comments ----
+const withProducts = (r) => (r ? { ...r, product_ids: safeParse(r.product_ids || '[]') || [] } : null);
+
+export function getPost(id) {
+  return withProducts(db.prepare(`SELECT * FROM fb_posts WHERE id = ?`).get(String(id)));
+}
+export function savePost(p) {
+  db.prepare(`
+    INSERT INTO fb_posts (id, page_id, message, permalink, picture, product_ids, picked_by, updated_at)
+    VALUES (@id, @page_id, @message, @permalink, @picture, @product_ids, @picked_by, @now)
+    ON CONFLICT(id) DO UPDATE SET message = @message, permalink = @permalink, picture = @picture,
+      product_ids = @product_ids, picked_by = @picked_by, updated_at = @now
+  `).run({ ...p, product_ids: JSON.stringify(p.product_ids), now: new Date().toISOString() });
+  return getPost(p.id);
+}
+
+export function getComment(id) {
+  return withProducts(db.prepare(`SELECT * FROM fb_comments WHERE id = ?`).get(String(id)));
+}
+// Returns false when the comment is already known (Facebook repeats deliveries).
+export function addComment(c) {
+  return db.prepare(`
+    INSERT OR IGNORE INTO fb_comments (id, page_id, post_id, user_id, user_name, text, created_time, updated_at)
+    VALUES (@id, @page_id, @post_id, @user_id, @user_name, @text, @created_time, @now)
+  `).run({ ...c, now: new Date().toISOString() }).changes > 0;
+}
+const COMMENT_FIELDS = ['status', 'needs_team', 'public_text', 'dm_text', 'product_ids', 'dm_sent', 'error'];
+export function updateComment(id, fields) {
+  const keys = COMMENT_FIELDS.filter((k) => k in fields);
+  const values = keys.map((k) => (k === 'product_ids' ? JSON.stringify(fields[k]) : typeof fields[k] === 'boolean' ? Number(fields[k]) : fields[k]));
+  db.prepare(`UPDATE fb_comments SET ${keys.map((k) => k + ' = ?').join(', ')}, updated_at = ? WHERE id = ?`)
+    .run(...values, new Date().toISOString(), String(id));
+  return getComment(id);
+}
+// Takes a comment for sending. Only one caller can win, so nothing is ever posted twice.
+export function claimComment(id) {
+  return db.prepare(`UPDATE fb_comments SET status = 'sending', updated_at = ? WHERE id = ? AND status NOT IN ('sending', 'replied', 'removed')`)
+    .run(new Date().toISOString(), String(id)).changes > 0;
+}
+export function commentsOnPost(postId) {
+  return db.prepare(`SELECT * FROM fb_comments WHERE post_id = ? ORDER BY created_time DESC LIMIT 200`).all(String(postId)).map(withProducts);
+}
+export function listComments(limit = 200) {
+  return db.prepare(`
+    SELECT c.*, p.message AS post_message, p.permalink AS post_permalink, p.product_ids AS post_product_ids, p.picked_by AS post_picked_by
+    FROM fb_comments c LEFT JOIN fb_posts p ON p.id = c.post_id
+    WHERE c.status <> 'removed'
+    ORDER BY (c.status = 'waiting' OR c.status = 'error' OR c.needs_team = 1) DESC, c.created_time DESC LIMIT ?
+  `).all(limit).map((r) => ({ ...withProducts(r), post_product_ids: safeParse(r.post_product_ids || '[]') || [] }));
+}
+export function getUnfinishedComments(sinceIso) {
+  return db.prepare(`SELECT * FROM fb_comments WHERE status IN ('new', 'sending') AND created_time >= ?`).all(sinceIso).map(withProducts);
 }
 
 // ---- orders taken in the chat ----

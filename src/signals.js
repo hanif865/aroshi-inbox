@@ -17,6 +17,15 @@ export function isSystemMessage(m) {
   return !!m && (m.sender_type === 'system' || (!!m.from_page && isSystemNotice(m.text)));
 }
 
+// ---- attachments ----
+// Facebook sends voice clips as mp4, sometimes labelled as video.
+export function mediaKind(att) {
+  const mime = String((att && att.mime_type) || '').toLowerCase();
+  if (mime.startsWith('audio') || /^audioclip/i.test((att && att.name) || '')) return 'voice';
+  if (mime.startsWith('image') || (att && att.image_data)) return 'image';
+  return null;
+}
+
 // ---- customer classification ----
 // The customer says they ALREADY ordered or received something. Deliberately excludes
 // pre-sale questions such as "ডেলিভারি চার্জ কত", "কবে পাবো", "হাতে পেয়ে টাকা দিব?".

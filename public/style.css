@@ -2165,3 +2165,29 @@ table.orders .save:hover { background: var(--accent-700); }
   .tab { flex: 1; justify-content: center; }
   .info-drawer { top: 0; }
 }
+
+/* ===== Comments tab, voice / picture notes, quoted messages ===== */
+.comment-try { margin-top: 10px; }
+.comment-try summary, .comment-post summary { cursor: pointer; font-size: 14px; color: var(--accent-700); padding: 4px 0; }
+.comment-try-out:not(:empty) { background: var(--panel2); border-radius: 10px; padding: 10px 12px; font-size: 14px; }
+.comment-filter { display: flex; gap: 6px; }
+.comment-filter .active { border-color: var(--accent); color: var(--accent-700); background: var(--accent-soft); }
+.comment-list { display: flex; flex-direction: column; }
+.comment-card { display: flex; flex-direction: column; gap: 8px; padding: 14px 0; border-top: 1px solid var(--line-soft); overflow-wrap: anywhere; }
+.comment-card > .ghost { align-self: flex-start; }
+.comment-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 14px; }
+.comment-text { margin: 0; font-size: 15px; white-space: pre-wrap; }
+.comment-reply { margin: 0; font-size: 14px; color: var(--accent-700); white-space: pre-wrap; }
+.comment-post { font-size: 13.5px; }
+.comment-post p { margin: 4px 0 8px; }
+.comment-post .ghost { margin-top: 8px; }
+.comment-link { margin-left: 12px; font-size: 13px; }
+.comment-card textarea { width: 100%; border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; font: inherit; font-size: 14px; resize: vertical; }
+.comment-dm { display: flex; align-items: flex-start; gap: 6px; font-size: 13.5px; }
+.comment-dm input { width: auto; margin-top: 4px; }
+.pill.wait { background: #fff8e6; color: #7a5f00; }
+.pill.ok { background: var(--accent-soft); color: var(--accent-700); }
+.msg-understood { margin-top: 5px; padding: 5px 8px; border-radius: 8px; background: rgba(11, 20, 26, 0.05); font-size: 12.5px; color: var(--text-sec); white-space: pre-wrap; max-width: 320px; }
+.msg-quote { display: block; width: 100%; margin-bottom: 5px; padding: 5px 9px; border: 0; border-left: 3px solid var(--accent); border-radius: 6px; background: rgba(11, 20, 26, 0.05); color: var(--text-sec); font-size: 12.5px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (min-width: 821px) and (max-width: 1080px) { .tab .tl { display: none; } .tab.active .tl { display: inline; } }
+.comment-card .err:empty { display: none; }

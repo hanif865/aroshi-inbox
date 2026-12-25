@@ -3,7 +3,7 @@ import { fetchConversations, fetchConversationByUser } from './graph.js';
 import { broadcast } from './events.js';
 import { scheduleAiReply } from './ai.js';
 import { maybeAutoSyncLead } from './crm.js';
-import { matchOwnSend } from './ownSends.js';
+import { isOwnMid, matchOwnSend } from './ownSends.js';
 import { extractPhone, isSystemNotice } from './signals.js';
 export { extractPhone };
 import {
@@ -46,7 +46,7 @@ export function storeMessages(pageId, convId, msgs, opts = {}) {
     // human agent replies — mark them 'system' (shown as a centered note, not "admin").
     if (fromPage && isSystemNotice(text)) senderType = 'system';
     // An echo of our own send that beat the send call's response is still the bot's.
-    else if (fromPage) senderType = matchOwnSend(convId, text) || 'admin';
+    else if (fromPage) senderType = isOwnMid(m.id) ? 'bot' : matchOwnSend(convId, text) || 'admin';
     const inserted = insertMessageIfNew({
       mid: m.id,
       conversation_id: convId,

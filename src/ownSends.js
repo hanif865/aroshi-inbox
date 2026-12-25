@@ -9,6 +9,16 @@ const recent = new Map(); // convId -> [{ text, type, at }]
 const MEDIA = '[media]';
 const MEDIA_TTL_MS = 30_000;
 
+// Messages known to be ours by their id. Private replies to comments carry OWN_TAG as
+// metadata, which Facebook repeats in the echo.
+export const OWN_TAG = 'aroshi_bot';
+const ownMids = new Map(); // mid -> time
+export function registerOwnMid(mid) {
+  for (const [id, at] of ownMids) if (Date.now() - at > 3600_000) ownMids.delete(id);
+  if (mid) ownMids.set(mid, Date.now());
+}
+export const isOwnMid = (mid) => ownMids.has(mid);
+
 const clean = (s) => String(s || '').normalize('NFC').replace(/\s+/g, ' ').trim() || MEDIA;
 const isLive = (x) => Date.now() - x.at < (x.text === MEDIA ? MEDIA_TTL_MS : TTL_MS);
 

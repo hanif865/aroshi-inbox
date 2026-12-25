@@ -55,6 +55,9 @@ import {
   saveProduct,
   saveShopSettings,
   setConversationTest,
+  listComments,
+  quotePreview,
+  setMessageReplyTo,
   upsertConversation,
 } from './db.js';
 import { DETAILS_TITLE, WANT_TITLE, orderNumber, orderTotals } from './catalog.js';
@@ -62,6 +65,8 @@ import { PRODUCT_DIR, mimeOfFile } from './outbound.js';
 import { sendTextMessage, sendMediaMessage, fetchConversationMessages, fetchMedia, fetchSubscribedApps, fetchAllConversations, fetchAllConversationMessages } from './graph.js';
 import { syncLeadToCrm, maybeAutoSyncLead, handleSafeCommerceEvent } from './crm.js';
 import { startNudger } from './nudger.js';
+import { handleFeedChange, ignoreComment, planComment, resumeComments, sendComment, setPostProducts } from './comments.js';
+import { OWN_TAG, registerOwnMid } from './ownSends.js';
 import { getPollStatus, storeMessages, startPoller, syncOneConversation } from './poller.js';
 import {
   cancelAllPendingAi,
@@ -324,6 +329,39 @@ app.get('/api/conversations/:id/order', needAuth, (req, res) => {
   res.json({ draft: view(getOpenOrder(req.params.id)), confirmed: view(getLastConfirmedOrder(req.params.id)) });
 });
 
+// ---- comments under the page's posts ----
+app.get('/api/comments', needAuth, (req, res) => {
+  res.json({ mode: getShopSettings().comment_mode, comments: listComments() });
+});
+app.post('/api/comments/try', needAuth, async (req, res) => {
+  try {
+    const b = req.body || {};
+    const text = String(b.text || '').trim();
+    if (!text) return res.status(400).json({ error: 'কমেন্টটা লিখুন' });
+    const pageId = String(b.page_id || 'practice');
+    const plan = await planComment({ text, postText: String(b.post_text || ''), postProductIds: (b.product_ids || []).map(Number), pageId });
+    res.json({ plan: plan && { ...plan, products: plan.products.map((p) => ({ id: p.id, name: p.name })) } });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+app.post('/api/comments/:id/send', needAuth, async (req, res) => {
+  try {
+    const { public_text, dm } = req.body || {};
+    res.json({ ok: true, comment: await sendComment(req.params.id, { public_text, dm, by_staff: true }) });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+app.post('/api/comments/:id/ignore', needAuth, (req, res) => {
+  ignoreComment(req.params.id);
+  res.json({ ok: true });
+});
+app.post('/api/posts/:id/products', needAuth, (req, res) => {
+  setPostProducts(req.params.id, Array.isArray(req.body && req.body.product_ids) ? req.body.product_ids : []);
+  res.json({ ok: true });
+});
+
 // ---- CRM (SafeCommerce order API) settings ----
 app.get('/api/crm/settings', needAuth, (req, res) => {
   res.json(getCrmSettingsPublic());
@@ -461,10 +499,20 @@ async function handleMessengerEvent(page, pageId, ev) {
     }], { trackUnread: true, emitEvents: true });
   }
 
+  // A private reply to a comment is ours even though this thread has never seen it.
+  if (isEcho && ev.message.metadata === OWN_TAG) registerOwnMid(ev.message.mid);
+
   // Pull the thread via Graph and store through the normal pipeline (phone/ad/AI-trigger).
   const result = await syncOneConversation(page, psid);
   if (!result) return;
   const convId = result.convId;
+
+  // Only the webhook says which earlier message the customer replied to.
+  const replyTo = !isEcho && ev.message && ev.message.reply_to && ev.message.reply_to.mid;
+  if (replyTo) {
+    setMessageReplyTo(ev.message.mid, replyTo);
+    broadcast('message_update', { conversation_id: convId, mid: ev.message.mid, quoted: quotePreview(replyTo) });
+  }
 
   // Click-to-Messenger ad attribution (referral arrives with/just before the first message).
   const ref = ev.referral || (ev.postback && ev.postback.referral) || (ev.message && ev.message.referral);
@@ -503,7 +551,7 @@ function noteWebhookError(message) {
 app.get('/api/webhook/status', needAuth, async (req, res) => {
   const out = { ...webhookStats, has_app_secret: !!getWebhookConfig().appSecret, poller: getPollStatus() };
   if (req.query.check) {
-    const wanted = ['messages', 'messaging_postbacks', 'message_echoes', 'messaging_referrals'];
+    const wanted = ['messages', 'messaging_postbacks', 'message_echoes', 'messaging_referrals', ...(getShopSettings().comment_mode !== 'off' ? ['feed'] : [])];
     out.pages = await Promise.all(listPagesPublic(true).map(async (p) => {
       try {
         const apps = await fetchSubscribedApps(getPageById(p.id));
@@ -531,6 +579,12 @@ async function processMessengerWebhook(body) {
       try { await handleMessengerEvent(page, pageId, ev); }
       catch (e) { noteWebhookError(e.message); console.error(`[webhook] ${pageId}: ${e.message}`); }
     }
+    if (!page) continue;
+    for (const ch of entry.changes || []) {
+      if (ch.field !== 'feed') continue;
+      try { handleFeedChange(pageId, ch.value); }
+      catch (e) { noteWebhookError(e.message); console.error(`[webhook] ${pageId} comment: ${e.message}`); }
+    }
   }
 }
 
@@ -554,6 +608,7 @@ app.post('/api/webhook/messenger', (req, res) => {
   console.log('[webhook] received:', (body.entry || []).map((en) => {
     const kinds = [...(en.messaging || []), ...(en.standby || [])].map((ev) =>
       ev.message ? (ev.message.is_echo ? 'echo' : 'message') : ev.postback ? 'postback' : ev.referral ? 'referral' : 'other');
+    for (const ch of en.changes || []) kinds.push(`${ch.field}:${(ch.value && ch.value.item) || ''}`);
     return `page ${en.id} [${kinds.join(', ')}]`;
   }).join('; '));
   processMessengerWebhook(body).catch((e) => console.error('[webhook] error:', e.message));
@@ -565,7 +620,7 @@ app.get('/api/conversations', needAuth, (req, res) => {
 });
 
 app.get('/api/conversations/:id/messages', needAuth, (req, res) => {
-  res.json(getMessages(req.params.id, 300));
+  res.json(getMessages(req.params.id, 300).map((m) => (m.reply_to ? { ...m, quoted: quotePreview(m.reply_to) } : m)));
 });
 
 app.post('/api/conversations/:id/read', needAuth, (req, res) => {
@@ -630,7 +685,6 @@ app.post(
       if (!buf.length) return res.status(400).json({ error: 'কোনো ফাইল পাওয়া যায়নি' });
       const conv = getConversation(req.params.id);
       if (!conv || !conv.customer_id) return res.status(404).json({ error: 'কথোপকথন পাওয়া যায়নি' });
-      if (conv.channel === 'practice') return res.status(400).json({ error: 'টেস্ট চ্যাটে আপাতত শুধু লেখা পাঠানো যায়' });
 
       const mimeType = String(req.headers['x-file-type'] || req.headers['content-type'] || 'application/octet-stream').split(';')[0].trim();
       let rawName = 'attachment';
@@ -644,6 +698,20 @@ app.post(
       const uploadName = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}_${baseSafe}${ext}`;
 
       let result;
+      if (conv.channel === 'practice') {
+        const kind = mimeType.split('/')[0];
+        if (!['image', 'audio', 'video'].includes(kind)) return res.status(400).json({ error: 'টেস্ট চ্যাটে ছবি, ভয়েস বা ভিডিও দিন' });
+        fs.writeFileSync(path.join(UPLOAD_DIR, uploadName), buf);
+        const url = '/api/uploads/' + encodeURIComponent(uploadName);
+        const id = 'practice_in_' + Date.now();
+        const now = new Date().toISOString();
+        upsertConversation({ ...conv, last_message_at: now, last_message_text: kind === 'image' ? '[ছবি]' : kind === 'audio' ? '[ভয়েস]' : '[ভিডিও]', last_from_page: 0, unread: 0 });
+        storeMessages(conv.page_id, conv.id, [{
+          id, from: { id: conv.customer_id }, message: '', created_time: now,
+          attachments: { data: [{ mime_type: mimeType, name: rawName, local_url: url, file_url: url, ...(kind === 'image' ? { image_data: { url } } : kind === 'video' ? { video_data: { url } } : {}) }] },
+        }], { emitEvents: true, trackUnread: true });
+        return res.json({ ok: true, message: getMessages(conv.id, 5).find((m) => m.mid === id) });
+      }
       if (conv.channel === 'whatsapp') {
         result = await sendWaMedia(conv.page_id, conv.customer_id, {
           buffer: buf,
@@ -909,4 +977,5 @@ app.listen(PORT, () => {
   startWhatsApp();
   startNudger();
   startAiRecovery();
+  resumeComments();
 });
