@@ -76,13 +76,14 @@ function avatarWithChannel(name, channel, size) {
   const wrap = el('div', 'avatar-wrap');
   wrap.appendChild(avatarEl(name, size));
   const isWa = channel === 'whatsapp';
-  const dot = el('span', 'ch-dot ' + (isWa ? 'wa' : 'fb'), isWa ? 'W' : 'M');
-  dot.title = isWa ? 'WhatsApp' : 'Messenger';
+  const isTest = channel === 'practice';
+  const dot = el('span', 'ch-dot ' + (isWa ? 'wa' : 'fb'), isTest ? 'T' : isWa ? 'W' : 'M');
+  dot.title = isTest ? 'টেস্ট চ্যাট' : isWa ? 'WhatsApp' : 'Messenger';
   wrap.appendChild(dot);
   return wrap;
 }
 
-function pageName(id) { return state.pageMap[id] || id || ''; }
+function pageName(id) { return id === 'practice' ? '🧪 টেস্ট' : state.pageMap[id] || id || ''; }
 
 const AV_COLORS = ['#00a884', '#0284c7', '#7c3aed', '#d97706', '#db2777', '#059669', '#2563eb', '#dc2626', '#ea580c', '#0891b2'];
 function avatarEl(name, size) {
@@ -309,6 +310,7 @@ function connectSSE() {
 
     es.addEventListener('lead', () => {
       loadConversations();
+      refreshOrderPanel();
       if (state.activeTab === 'orders') loadLeads();
     });
 
@@ -389,6 +391,7 @@ const AI_STATUS = {
   missing_api_key:   { icon: '⚠️', text: 'AI API key সেট নেই', cls: 'off' },
   ready:             { icon: '🤖', text: 'AI চালু — নতুন মেসেজের অপেক্ষায়', cls: 'ready' },
   price_unsure:      { icon: '⚠️', text: 'দাম শপ-তথ্যে নেই — স্টাফ দাম জানিয়ে দিন', cls: 'pause' },
+  agent_unsure: { icon: '❓', text: 'উত্তর জানে না — টিমের দেখা দরকার', cls: 'pause' },
   error:             { icon: '❌', text: 'ত্রুটি — উত্তর পাঠানো যায়নি', cls: 'off' },
 };
 
@@ -424,8 +427,9 @@ function renderAiStatusBar(conv) {
   const recorded = conv && conv.ai_status;
   const paused = !!(conv && conv.ai_paused);
   const pausedUntil = !paused && conv && conv.ai_paused_until && new Date(conv.ai_paused_until).getTime() > Date.now();
-  const globalOn = !!(state.aiSettings && state.aiSettings.enabled);
-  const chOn = !!(conv && state.aiChannelMap && state.aiChannelMap[conv.page_id] && state.aiChannelMap[conv.page_id].enabled);
+  const practice = !!conv && conv.channel === 'practice';
+  const globalOn = practice || !!(state.aiSettings && state.aiSettings.enabled);
+  const chOn = practice || !!(conv && state.aiChannelMap && state.aiChannelMap[conv.page_id] && state.aiChannelMap[conv.page_id].enabled);
   const blockers = ['conv_paused', 'handover_active', 'complaint_handoff', 'channel_off', 'global_off'];
   let key;
   if (!globalOn) key = 'global_off';
@@ -777,10 +781,12 @@ function switchTab(tab) {
   $('#tab-pages').classList.toggle('hidden', tab !== 'pages');
   $('#tab-ai').classList.toggle('hidden', tab !== 'ai');
   $('#tab-crm').classList.toggle('hidden', tab !== 'crm');
+  $('#tab-products').classList.toggle('hidden', tab !== 'products');
   if (tab === 'orders') loadLeads();
   if (tab === 'pages') { loadWaAccounts(); loadPagesAdmin(); }
   if (tab === 'ai') { loadPages().then(() => loadAiSettings(true)); loadNudgeSettings(); }
   if (tab === 'crm') loadCrmSettings();
+  if (tab === 'products') loadShop();
 }
 
 document.querySelectorAll('.tab').forEach((btn) => {
@@ -1605,7 +1611,7 @@ function renderConvList() {
     state.activeConv,
     state.pageFilter,
     state.pages.length,
-    items.map((c) => [c.id, c.channel, c.customer_name, c.last_message_at, c.last_message_text, c.last_from_page, c.unread, c.lead_phone, c.lead_status, c.ad_title, c.ai_paused]),
+    items.map((c) => [c.id, c.channel, c.customer_name, c.last_message_at, c.last_message_text, c.last_from_page, c.unread, c.lead_phone, c.lead_status, c.ad_title, c.ai_paused, c.is_test]),
   ]);
   if (sig === state.lastConvSig) return;
   state.lastConvSig = sig;
@@ -1659,6 +1665,7 @@ function renderConvList() {
       if (c.page_id && (state.pages.length > 1 || ch === 'whatsapp')) {
         badges.appendChild(el('span', ch === 'whatsapp' ? 'pill wa' : 'pill page', (ch === 'whatsapp' ? 'WhatsApp • ' : '') + pageName(c.page_id)));
       }
+      if (c.is_test) badges.appendChild(el('span', 'pill test', '🧪 টেস্ট'));
       if (c.lead_phone) {
         badges.appendChild(el('span', 'pill phone', '📞 ' + c.lead_phone));
       }
@@ -2153,7 +2160,7 @@ function updateThreadHeader(conv) {
   }
 
   // 24-hour messaging window pill (Facebook Messenger only; WhatsApp has no 24h cap)
-  const win = isWa ? null : compute24hWindow(conv);
+  const win = ch !== 'messenger' ? null : compute24hWindow(conv);
   if (win) {
     const icon = win.status === 'ok' ? '🟢' : win.status === 'warn' ? '🟡' : '🔴';
     const wp = el('span', 'window-pill ' + win.status, `${icon} ${win.label}`);
@@ -2170,14 +2177,14 @@ function updateThreadHeader(conv) {
 
   const bfBtn = $('#backfillBtn');
   if (bfBtn) {
-    bfBtn.classList.toggle('hidden', isWa);
+    bfBtn.classList.toggle('hidden', ch !== 'messenger');
   }
 
   // Update per-conversation AI toggle button
   const chatAiBtn = $('#chatAiBtn');
   if (chatAiBtn) {
-    const globalOn = !!(state.aiSettings && state.aiSettings.enabled);
-    const chOn = !!(state.aiChannelMap[conv.page_id] && state.aiChannelMap[conv.page_id].enabled);
+    const globalOn = ch === 'practice' || !!(state.aiSettings && state.aiSettings.enabled);
+    const chOn = ch === 'practice' || !!(state.aiChannelMap[conv.page_id] && state.aiChannelMap[conv.page_id].enabled);
     const handoverLeftMs = conv.ai_paused_until ? new Date(conv.ai_paused_until).getTime() - Date.now() : 0;
     const isPaused = !!conv.ai_paused;
     const inHandover = !isPaused && handoverLeftMs > 0;
@@ -2242,7 +2249,7 @@ function updateThreadHeader(conv) {
 // ---------- rendering messages (zero-jump diffing) ----------
 function mediaUrl(u) {
   if (!u) return '';
-  if (u.startsWith('/api/')) return u;
+  if (u.startsWith('/api/') || u.startsWith('/pub/')) return u;
   return '/api/media?u=' + encodeURIComponent(u);
 }
 
@@ -2267,6 +2274,8 @@ function appendLinkifiedText(parent, text) {
 }
 
 function attachmentNode(att) {
+  if (att.type === 'product_cards') return productCardsNode(att);
+  if (att.type === 'options') return optionsNode(att);
   const wrap = el('div', 'msg-media');
   const mime = (att.mime_type || '').toLowerCase();
   const url =
@@ -2346,14 +2355,14 @@ function buildMessageRow(m, prevMsg, isNew) {
     bubble.appendChild(el('div', 'msg-tag ' + m.sender_type, TAG_LABEL[m.sender_type]));
   }
 
-  if (m.attachments && Array.isArray(m.attachments)) {
-    for (const att of m.attachments) bubble.appendChild(attachmentNode(att));
-  }
+  const atts = Array.isArray(m.attachments) ? m.attachments : [];
+  for (const att of atts) if (att.type !== 'options') bubble.appendChild(attachmentNode(att));
   if (m.text) {
     const txt = el('span', 'msg-text');
     appendLinkifiedText(txt, m.text);
     bubble.appendChild(txt);
   }
+  for (const att of atts) if (att.type === 'options') bubble.appendChild(attachmentNode(att));
 
   const meta = el('div', 'msg-meta');
   meta.appendChild(el('span', null, fmtClock(m.created_time)));
@@ -2617,6 +2626,7 @@ function renderInfoDrawer(conv) {
     prof.appendChild(el('span', ch === 'whatsapp' ? 'pill wa' : 'pill page', (ch === 'whatsapp' ? 'WhatsApp • ' : '') + pageName(conv.page_id)));
   }
   drawer.appendChild(prof);
+  drawer.appendChild(orderPanelNode(conv));
 
   const form = el('form', 'drawer-form');
 
@@ -2669,27 +2679,31 @@ function renderInfoDrawer(conv) {
     statusMsg.textContent = 'লিড রেকর্ড তৈরি হয়নি';
   }
 
+  const drawerValues = () => ({
+    customer_name: nameIn.value.trim(),
+    phone: phoneIn.value.trim(),
+    address: addrIn.value.trim(),
+    note: noteIn.value.trim(),
+    status: statusSel.value,
+  });
+  let opened = drawerValues();
+
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!conv.lead_id) return;
     saveBtn.disabled = true;
     statusMsg.textContent = '';
+    // Only what was edited here: the agent may have filled the rest in since this opened.
+    const now = drawerValues();
+    const changed = Object.fromEntries(Object.entries(now).filter(([k, v]) => v !== opened[k]));
     try {
-      const res = await api('/api/leads/' + conv.lead_id, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          customer_name: nameIn.value.trim(),
-          phone: phoneIn.value.trim(),
-          address: addrIn.value.trim(),
-          note: noteIn.value.trim(),
-          status: statusSel.value,
-        }),
-      });
+      const res = await api('/api/leads/' + conv.lead_id, { method: 'PATCH', body: JSON.stringify(changed) });
       if (res.ok) {
-        conv.lead_phone = phoneIn.value.trim();
-        conv.lead_address = addrIn.value.trim();
-        conv.lead_note = noteIn.value.trim();
-        conv.lead_status = statusSel.value;
+        opened = now;
+        if ('phone' in changed) conv.lead_phone = now.phone;
+        if ('address' in changed) conv.lead_address = now.address;
+        if ('note' in changed) conv.lead_note = now.note;
+        if ('status' in changed) conv.lead_status = now.status;
         updateThreadHeader(conv);
         state.lastConvSig = '';
         renderConvList();

@@ -1,22 +1,30 @@
 // Dual-provider AI Auto-Reply Engine (Google Gemini via @google/genai + OpenAI ChatGPT).
 import { GoogleGenAI } from '@google/genai';
 import {
+  closeOpenOrder,
+  confirmOpenOrder,
   getAiSettingsRaw,
   getChannelAiConfig,
   getConversation,
+  getCrmSettingsRaw,
+  getLastConfirmedOrder,
   getLeadByConversation,
   getMessages,
-  getPageById,
+  getOpenOrder,
   getRecoverableConversations,
-  insertMessageIfNew,
+  getShopSettings,
   pauseConversationAiUntil,
+  productsForPage,
+  saveOpenOrder,
   setAiStatus,
-  touchConversationOnSend,
+  setConversationCallAs,
 } from './db.js';
-import { sendTextMessage } from './graph.js';
 import { broadcast } from './events.js';
-import { registerOwnSend } from './ownSends.js';
-import { classifyConversation, isSystemMessage, priceViolation, unansweredCustomerMessages } from './signals.js';
+import { classifyConversation, extractPhone, isSystemMessage, priceViolation, unansweredCustomerMessages } from './signals.js';
+import { AGENT_SCHEMA, leadNote, planReply, teamNoteText } from './agent.js';
+import { CHANGE_TITLE, CONFIRM_TITLE, isConfirmText, mergeOrder, missingFields, orderNumber, orderTotals, receiptText, summaryHash, summaryText } from './catalog.js';
+import { noteForTeam, registerWaSenders, sendFile, sendProductCards, sendText, showTyping } from './outbound.js';
+import { syncLeadToCrm } from './crm.js';
 
 const pendingTimers = new Map(); // convId -> Timeout
 const inFlight = new Set();      // convId currently generating/sending
@@ -25,9 +33,8 @@ const answered = new Map();      // convId -> mids the bot had read when it last
 const errorTries = new Map();    // convId -> consecutive failed attempts
 
 // Registered by whatsapp.js at startup to avoid circular imports
-let waSender = null;
-export function registerAiWaSender(fn) {
-  waSender = fn;
+export function registerAiWaSender(text, extra = {}) {
+  registerWaSenders({ text, ...extra });
 }
 
 export function cancelPendingAi(convId) {
@@ -72,10 +79,11 @@ export function markHumanReplied(convId) {
 function shouldAiReply(conv) {
   if (!conv || !conv.customer_id) return { ok: false, reason: 'no_conv' };
   const settings = getAiSettingsRaw();
-  if (!settings.enabled) return { ok: false, reason: 'global_off' };
+  const practice = conv.channel === 'practice'; // works even while the bot is off
+  if (!settings.enabled && !practice) return { ok: false, reason: 'global_off' };
 
-  const chCfg = getChannelAiConfig(conv.page_id);
-  if (!chCfg || !chCfg.enabled) return { ok: false, reason: 'channel_off' };
+  const chCfg = practice ? {} : getChannelAiConfig(conv.page_id);
+  if (!chCfg || (!chCfg.enabled && !practice)) return { ok: false, reason: 'channel_off' };
 
   if (conv.ai_paused) return { ok: false, reason: 'conv_paused' };
   if (conv.ai_paused_until && new Date(conv.ai_paused_until).getTime() > Date.now()) {
@@ -235,43 +243,6 @@ async function generateReplyWithGuards({ provider, apiKey, model, systemPrompt, 
   return usable ? { text: usable, priceUnsure: false } : { text: PRICE_UNSURE, priceUnsure: true };
 }
 
-// Send one text reply and log/broadcast it. Shared by the normal and complaint paths.
-async function sendReply(freshConv, text) {
-  let result;
-  registerOwnSend(freshConv.id, text, 'bot');
-  if (freshConv.channel === 'whatsapp') {
-    if (!waSender) throw new Error('WhatsApp sender not registered');
-    result = await waSender(freshConv.page_id, freshConv.customer_id, text);
-  } else {
-    const page = getPageById(freshConv.page_id);
-    if (!page) throw new Error('Page token missing');
-    result = await sendTextMessage(page, freshConv.customer_id, text);
-  }
-  const mid = (result && result.message_id) || 'ai_' + Date.now();
-  const created_time = new Date().toISOString();
-  const msg = {
-    mid,
-    conversation_id: freshConv.id,
-    page_id: freshConv.page_id,
-    from_page: 1,
-    sender_type: 'bot',
-    text,
-    attachments: null,
-    created_time,
-  };
-  insertMessageIfNew(msg);
-  touchConversationOnSend(freshConv.id, text, created_time);
-  broadcast('message', {
-    conversation_id: freshConv.id,
-    page_id: freshConv.page_id,
-    channel: freshConv.channel || 'messenger',
-    messages: [msg],
-    incoming_count: 0,
-    from_ai: true,
-  });
-  return result;
-}
-
 // Maps a CRM order status to a short Bengali phrase the bot can speak from.
 function crmStatusText(raw) {
   const s = String(raw || '').toLowerCase();
@@ -360,7 +331,7 @@ function buildSystemInstruction(basePrompt, conv, orderCtxText) {
   return lines.join('\n');
 }
 
-async function callGemini({ apiKey, model, systemPrompt, messages, temperature = 0.6 }) {
+async function callGemini({ apiKey, model, systemPrompt, messages, temperature = 0.6, schema }) {
   const ai = new GoogleGenAI({ apiKey });
   // @google/genai contents: roles are 'user' / 'model'
   const contents = messages.map((m) => ({
@@ -373,7 +344,8 @@ async function callGemini({ apiKey, model, systemPrompt, messages, temperature =
     config: {
       systemInstruction: systemPrompt,
       temperature,
-      maxOutputTokens: 450,
+      maxOutputTokens: schema ? 4000 : 450,
+      ...(schema ? { responseMimeType: 'application/json', responseJsonSchema: schema } : {}),
     },
   });
   const text = (resp && typeof resp.text === 'string' ? resp.text : (resp && resp.text ? String(resp.text) : '')).trim();
@@ -381,7 +353,7 @@ async function callGemini({ apiKey, model, systemPrompt, messages, temperature =
   return text;
 }
 
-async function callOpenAI({ apiKey, model, systemPrompt, messages, temperature = 0.6 }) {
+async function callOpenAI({ apiKey, model, systemPrompt, messages, temperature = 0.6, schema }) {
   const payload = {
     model: model || 'gpt-4o-mini',
     messages: [
@@ -389,7 +361,8 @@ async function callOpenAI({ apiKey, model, systemPrompt, messages, temperature =
       ...messages,
     ],
     temperature,
-    max_tokens: 450,
+    max_tokens: schema ? 1500 : 450,
+    ...(schema ? { response_format: { type: 'json_schema', json_schema: { name: 'agent_reply', strict: true, schema } } } : {}),
   };
   const res = await fetch('https://api.openai.com/v1/chat/completions', {
     method: 'POST',
@@ -409,11 +382,11 @@ async function callOpenAI({ apiKey, model, systemPrompt, messages, temperature =
   return text;
 }
 
-export async function generateAiText({ provider, apiKey, model, systemPrompt, messages, temperature }) {
+export async function generateAiText({ provider, apiKey, model, systemPrompt, messages, temperature, schema }) {
   if (provider === 'openai') {
-    return callOpenAI({ apiKey, model, systemPrompt, messages, temperature });
+    return callOpenAI({ apiKey, model, systemPrompt, messages, temperature, schema });
   }
-  return callGemini({ apiKey, model, systemPrompt, messages, temperature });
+  return callGemini({ apiKey, model, systemPrompt, messages, temperature, schema });
 }
 
 export async function testAiReply({ message, provider, model, channel_id, system_prompt }) {
@@ -450,8 +423,7 @@ export function scheduleAiReply(convId) {
   // incoming message reschedules this timer, so 2-3 quick messages get one combined reply.
   const lead = getLeadByConversation(convId);
   const recent = realHistory(convId, 20);
-  const { tier } = classifyConversation(conv, lead, recent);
-  const delayMs = delayMsForTier(tier, check.settings);
+  const delayMs = conv.channel === 'practice' ? 1500 : delayMsForTier(replyTier(conv, lead, recent), check.settings);
   const timer = setTimeout(() => {
     pendingTimers.delete(convId);
     runAiReplyForConversation(convId).catch((e) => {
@@ -474,6 +446,164 @@ function historyToAnswer(convId) {
   const missed = history.filter((m) => !m.from_page && !read.has(m.mid) && new Date(m.created_time).getTime() > since);
   if (!missed.length) return history;
   return [...history.filter((m) => !missed.includes(m)), ...missed];
+}
+
+// ---- smart agent ----
+// 'live' answers everyone, 'practice' only chats marked as test. A channel without any
+// product in the catalogue stays with the classic bot.
+function usesAgent(conv) {
+  const mode = getShopSettings().agent_mode;
+  const on = conv.channel === 'practice' || mode === 'live' || (mode === 'practice' && !!conv.is_test);
+  return on && productsForPage(conv.page_id).length > 0;
+}
+
+function replyTier(conv, lead, history) {
+  const { tier, hasRecord, saysOrdered } = classifyConversation(conv, lead, history);
+  if (!usesAgent(conv)) return tier;
+  // Mid-order even "জি" matters, and "সাইজ চেঞ্জ করেন" is an edit, not a complaint.
+  if (getOpenOrder(conv.id)) return 'high';
+  const ordered = !!getLastConfirmedOrder(conv.id);
+  if (tier === 'complaint' && ordered) return 'low';
+  // Someone who just sent a phone number is about to buy, not a returning customer.
+  if (tier === 'low' && !hasRecord && !saysOrdered && !ordered) return 'high';
+  return tier;
+}
+
+const TYPING_MS_PER_CHAR = Number(process.env.TYPING_MS_PER_CHAR ?? 25);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Returns the status to record for this run.
+async function runAgent({ conv, check, lead, history, repliedMeanwhile }) {
+  const convId = conv.id;
+  const shop = getShopSettings();
+  const products = productsForPage(conv.page_id);
+  const draft = getOpenOrder(convId);
+  const customerTexts = history.filter((m) => !m.from_page).map((m) => m.text || '');
+  const ctx = {
+    conv, lead, shop, products, draft, history,
+    note: check.systemPrompt,
+    confirmed: getLastConfirmedOrder(convId),
+    crmStage: crmStatusText(lead && lead.crm_status),
+    knownPhones: [...customerTexts, lead && lead.phone, draft && draft.phone, conv.channel === 'whatsapp' ? conv.customer_id : '']
+      .map((t) => extractPhone(t || '')).filter(Boolean),
+  };
+
+  recordAiStatus(convId, 'generating');
+  showTyping(conv);
+  const startedAt = Date.now();
+
+  // The confirm button needs no model: it means exactly the summary that was shown.
+  let plan = null;
+  const pending = unansweredCustomerMessages(history);
+  if (draft && pending.length && pending.every((m) => isConfirmText(m.text))) {
+    const { order, problems } = mergeOrder(draft, { items: [] }, { products });
+    if (!problems.length && !missingFields(order, shop, products).length && summaryHash(order, shop) === draft.summary_hash) {
+      plan = { text: '', cards: [], media: null, options: [], order, effect: 'confirm' };
+    }
+  }
+  plan ||= await planReply(ctx, {
+    generate: (systemPrompt, messages, temperature) => generateAiText({
+      provider: check.provider, apiKey: check.apiKey, model: check.model, systemPrompt, messages, temperature, schema: AGENT_SCHEMA,
+    }),
+    checkText: (reply, prices) => guardViolation(reply, {
+      priorPageReplies: priorPageReplies(history, 2),
+      hasPriorPageMsg: history.some((m) => m.from_page),
+      prices,
+    }),
+  });
+
+  if (conv.channel !== 'practice') {
+    const typing = Math.min(4000, (plan ? plan.text.length : 40) * TYPING_MS_PER_CHAR);
+    await sleep(Math.max(0, typing - (Date.now() - startedAt)));
+  }
+
+  // Staff may have stepped in, or the customer written again, while we were thinking.
+  const freshConv = getConversation(convId);
+  if (!freshConv) return 'idle';
+  const recheck = shouldAiReply(freshConv);
+  if (!recheck.ok) return recheck.reason;
+  if (repliedMeanwhile()) return 'idle';
+  if (pendingTimers.has(convId) || rerun.has(convId)) return 'waiting';
+
+  if (!plan) {
+    const call = freshConv.call_as || shop.default_call;
+    await sendText(freshConv, `এটা একটু নিশ্চিত হয়ে জানাচ্ছি ${call} 🙂 একটু সময় দিন।`.replace(/\s+/g, ' '));
+    noteForTeam(freshConv, teamNoteText('question', 'শেষ মেসেজটা একবার দেখুন'));
+    return 'agent_unsure';
+  }
+  return carryOut(freshConv, plan, shop, products);
+}
+
+async function carryOut(conv, plan, shop, products) {
+  const convId = conv.id;
+  if (plan.callAs && plan.callAs !== conv.call_as) setConversationCallAs(convId, plan.callAs);
+  if (plan.effect === 'confirm') return finishOrder(conv, plan.order, shop, products);
+  if (plan.effect === 'cancel') closeOpenOrder(convId);
+  else if (plan.order) saveOpenOrder(convId, plan.order);
+
+  const summary = plan.effect === 'summary';
+  const text = [plan.text, summary && summaryText(plan.order, shop)].filter(Boolean).join('\n\n');
+  const options = summary ? [CONFIRM_TITLE, CHANGE_TITLE] : plan.options;
+  const extras = async () => {
+    try {
+      if (plan.media) await sendProductMedia(conv, plan.media);
+      if (plan.cards.length) await sendProductCards(conv, plan.cards);
+    } catch (e) {
+      console.error(`[ai:${convId}] photo/card send failed:`, e.message);
+      noteForTeam(conv, `⚠️ ছবি বা কার্ড পাঠানো যায়নি (${e.message})`);
+    }
+  };
+  // Tap-to-answer options disappear once anything follows them, so they go last.
+  if (options.length) { await extras(); await sendText(conv, text, options); }
+  else { await sendText(conv, text); await extras(); }
+  if (summary) saveOpenOrder(convId, plan.order, { summary_hash: summaryHash(plan.order, shop) });
+  broadcast('lead', { conversation_id: convId });
+
+  if (['question', 'order_change', 'complaint'].includes(plan.effect)) noteForTeam(conv, teamNoteText(plan.effect, plan.teamNote));
+  if (plan.effect === 'complaint') {
+    pauseConversationAiUntil(convId, new Date(Date.now() + 30 * 24 * 60 * 60_000).toISOString());
+    return 'complaint_handoff';
+  }
+  return 'replied';
+}
+
+async function sendProductMedia(conv, { type, product }) {
+  if (type === 'guide') await sendText(conv, product.guide);
+  if (type === 'photos') {
+    for (const f of product.files.filter((x) => !x.endsWith('.mp4')).slice(0, 4)) await sendFile(conv, f);
+    return;
+  }
+  const video = product.files.find((f) => f.endsWith('.mp4'));
+  if (video) await sendFile(conv, video);
+  else if (product.video_url) await sendText(conv, '🎬 ' + product.video_url);
+}
+
+async function finishOrder(conv, order, shop, products) {
+  const { delivery, total } = orderTotals(order, shop);
+  saveOpenOrder(conv.id, order);
+  const done = confirmOpenOrder(conv.id, { delivery, total, lead_note: leadNote(order, shop) });
+  if (!done) return 'idle';
+  broadcast('lead', { conversation_id: conv.id });
+
+  // Straight to the CRM (when it is on), before anything else could push the same lead.
+  const crm = getCrmSettingsRaw();
+  const pushed = crm.enabled && crm.auto_create && !conv.is_test
+    ? syncLeadToCrm(conv.id, { force: true }).then((r) => (r.ok || r.skipped === 'busy' ? '' : r.skipped), (e) => e.message)
+    : '';
+
+  try {
+    const product = products.find((p) => p.id === done.items[0].product_id);
+    const photo = product && product.files.find((f) => !f.endsWith('.mp4'));
+    if (photo) await sendFile(conv, photo).catch((e) => console.error(`[ai:${conv.id}] receipt photo failed:`, e.message));
+    await sendText(conv, receiptText(done, shop));
+  } catch (e) {
+    noteForTeam(conv, `⚠️ অর্ডার নেওয়া হয়েছে, কিন্তু কাস্টমারের কাছে বিল যায়নি (${e.message})`);
+  }
+  noteForTeam(conv, `🛒 নতুন অর্ডার ${orderNumber(done)} — ${leadNote(done, shop)}`);
+  const problem = await pushed;
+  if (problem) noteForTeam(conv, `⚠️ অর্ডার ${orderNumber(done)} CRM-এ যায়নি (${problem})। অর্ডার ট্যাব থেকে আবার পাঠান।`);
+  broadcast('lead', { conversation_id: conv.id });
+  return 'replied';
 }
 
 async function runAiReplyForConversation(convId) {
@@ -504,12 +634,12 @@ async function runAiReplyForConversation(convId) {
 
     // New-vs-old order awareness + priority tier
     const lead = getLeadByConversation(convId);
-    const { tier } = classifyConversation(conv, lead, history);
+    const tier = replyTier(conv, lead, history);
 
     // Complaint from an ordered customer: do NOT let the model argue. Send a fixed
     // handoff line once, then pause AI on this conversation so a human takes over.
     if (tier === 'complaint') {
-      await sendReply(conv, COMPLAINT_HANDOFF);
+      await sendText(conv, COMPLAINT_HANDOFF);
       const until = new Date(Date.now() + 30 * 24 * 60 * 60_000).toISOString();
       pauseConversationAiUntil(convId, until);
       recordAiStatus(convId, 'complaint_handoff', { ai_paused_until: until });
@@ -525,6 +655,19 @@ async function runAiReplyForConversation(convId) {
       return;
     }
 
+    if (usesAgent(conv)) {
+      const status = await runAgent({ conv, check, lead, history, repliedMeanwhile });
+      if (['replied', 'agent_unsure', 'complaint_handoff'].includes(status)) {
+        answered.set(convId, read);
+        errorTries.delete(convId);
+      }
+      const { ai_paused_until } = getConversation(convId);
+      recordAiStatus(convId, status, status === 'complaint_handoff' ? { ai_paused_until } : {});
+      console.log(`[ai:${convId}] agent: ${status} (${check.provider}/${check.model}, tier=${tier})`);
+      return;
+    }
+
+    showTyping(conv);
     const orderCtx = buildOrderContext(conv, lead, history);
     const systemPrompt = buildSystemInstruction(check.systemPrompt, conv, orderCtx);
 
@@ -556,7 +699,7 @@ async function runAiReplyForConversation(convId) {
     // answers everything together.
     if (pendingTimers.has(convId) || rerun.has(convId)) { recordAiStatus(convId, 'waiting'); return; }
 
-    await sendReply(freshConv, replyText);
+    await sendText(freshConv, replyText);
     answered.set(convId, read);
     errorTries.delete(convId);
     recordAiStatus(convId, priceUnsure ? 'price_unsure' : 'replied');
@@ -590,7 +733,7 @@ export function recoverUnanswered() {
     const history = realHistory(c.id, 40);
     const latest = history[history.length - 1];
     if (!latest || latest.from_page || now - new Date(latest.created_time).getTime() > maxAgeMs) continue;
-    if (onlyTrivialPending(history)) { recordAiStatus(c.id, 'skipped_trivial'); continue; }
+    if (onlyTrivialPending(history) && !(getOpenOrder(c.id) && usesAgent(getConversation(c.id)))) { recordAiStatus(c.id, 'skipped_trivial'); continue; }
     scheduleAiReply(c.id);
     count++;
   }

@@ -96,14 +96,40 @@ export async function fetchAllConversationMessages(page, convId, pageSize = 100)
 }
 
 // Send a plain-text message to a customer PSID from a specific page.
-export async function sendTextMessage(page, psid, text) {
+// `options` become tappable quick replies under it (Messenger allows 13 of 20 characters).
+export async function sendTextMessage(page, psid, text, options = []) {
+  const message = { text };
+  if (options.length) {
+    message.quick_replies = options.slice(0, 13).map((o) => ({
+      content_type: 'text', title: o.slice(0, 20), payload: 'AI_OPTION',
+    }));
+  }
+  return postMessage(page, psid, { messaging_type: 'RESPONSE', message });
+}
+
+// Product cards side by side. Each: { title, subtitle, image_url?, buttons: [{ title, payload }] }
+export async function sendCardsMessage(page, psid, cards) {
+  const elements = cards.slice(0, 10).map((c) => ({
+    title: c.title.slice(0, 80),
+    subtitle: c.subtitle.slice(0, 80),
+    ...(c.image_url ? { image_url: c.image_url } : {}),
+    ...(c.buttons.length ? { buttons: c.buttons.map((b) => ({ type: 'postback', title: b.title.slice(0, 20), payload: b.payload })) } : {}),
+  }));
+  return postMessage(page, psid, {
+    messaging_type: 'RESPONSE',
+    message: { attachment: { type: 'template', payload: { template_type: 'generic', elements } } },
+  });
+}
+
+// 'mark_seen' | 'typing_on' | 'typing_off'
+export async function sendSenderAction(page, psid, action) {
+  return postMessage(page, psid, { sender_action: action });
+}
+
+async function postMessage(page, psid, payload) {
   if (!psid) throw new Error('কাস্টমার আইডি পাওয়া যায়নি।');
   const url = `${BASE}/${V}/${page.id}/messages?access_token=${encodeURIComponent(page.token)}`;
-  const body = {
-    recipient: { id: psid },
-    messaging_type: 'RESPONSE',
-    message: { text },
-  };
+  const body = { recipient: { id: psid }, ...payload };
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

@@ -43,7 +43,22 @@ import {
   getWebhookConfig,
   listChannelAiConfigs,
   saveChannelAiConfig,
+  PRACTICE_ID,
+  agentMissing,
+  deleteProduct,
+  getLastConfirmedOrder,
+  getOpenOrder,
+  getProduct,
+  getShopSettings,
+  listProducts,
+  resetPracticeChat,
+  saveProduct,
+  saveShopSettings,
+  setConversationTest,
+  upsertConversation,
 } from './db.js';
+import { DETAILS_TITLE, WANT_TITLE, orderNumber, orderTotals } from './catalog.js';
+import { PRODUCT_DIR, mimeOfFile } from './outbound.js';
 import { sendTextMessage, sendMediaMessage, fetchConversationMessages, fetchMedia, fetchSubscribedApps, fetchAllConversations, fetchAllConversationMessages } from './graph.js';
 import { syncLeadToCrm, maybeAutoSyncLead, handleSafeCommerceEvent } from './crm.js';
 import { startNudger } from './nudger.js';
@@ -236,6 +251,79 @@ app.post('/api/ai/test', needAuth, async (req, res) => {
   }
 });
 
+// ---- product catalogue + smart agent ----
+const shopView = () => ({ ...getShopSettings(), missing: agentMissing() });
+
+app.get('/api/shop', needAuth, (req, res) => {
+  res.json({ shop: shopView(), products: listProducts() });
+});
+app.post('/api/shop', needAuth, (req, res) => {
+  try {
+    saveShopSettings(req.body || {});
+    res.json({ ok: true, shop: shopView() });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+app.post('/api/products', needAuth, (req, res) => {
+  try {
+    res.json({ ok: true, product: saveProduct(req.body || {}) });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+app.delete('/api/products/:id', needAuth, (req, res) => {
+  deleteProduct(req.params.id);
+  // Never leave the agent on with nothing to sell.
+  if (getShopSettings().agent_mode !== 'off' && agentMissing().length) saveShopSettings({ agent_mode: 'off' });
+  res.json({ ok: true, shop: shopView() });
+});
+
+// The type is read from the file's own first bytes, not from what the browser claims.
+function productFileType(buf) {
+  const head = buf.toString('latin1', 0, 12);
+  if (head.startsWith('\xff\xd8\xff')) return 'jpg';
+  if (head.startsWith('\x89PNG')) return 'png';
+  if (head.startsWith('GIF8')) return 'gif';
+  if (head.startsWith('RIFF') && head.endsWith('WEBP')) return 'webp';
+  if (head.slice(4, 8) === 'ftyp') return 'mp4';
+  return null;
+}
+app.post('/api/products/files', needAuth, express.raw({ type: '*/*', limit: '20mb' }), (req, res) => {
+  const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+  const ext = productFileType(buf);
+  if (!ext) return res.status(400).json({ error: 'শুধু ছবি (JPG, PNG, WEBP, GIF) বা MP4 ভিডিও দেওয়া যাবে' });
+  const file = crypto.randomBytes(12).toString('hex') + '.' + ext;
+  fs.writeFileSync(path.join(PRODUCT_DIR, file), buf);
+  res.json({ ok: true, file });
+});
+// Public on purpose: Facebook downloads card pictures from here. Holds product files only.
+app.get('/pub/products/:file', (req, res) => {
+  const file = String(req.params.file || '');
+  if (!/^[a-z0-9]+\.(jpg|png|webp|gif|mp4)$/.test(file)) return res.status(404).end();
+  res.setHeader('Content-Type', mimeOfFile(file));
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'public, max-age=604800');
+  res.sendFile(path.join(PRODUCT_DIR, file), (e) => { if (e && !res.headersSent) res.status(404).end(); });
+});
+
+// Practice chat: the user writes as the customer, the agent answers, nothing leaves the app.
+app.post('/api/practice', needAuth, (req, res) => {
+  cancelPendingAi(PRACTICE_ID);
+  if ((req.body && req.body.reset) || !getConversation(PRACTICE_ID)) resetPracticeChat();
+  res.json({ ok: true, conversation_id: PRACTICE_ID });
+});
+app.post('/api/conversations/:id/test', needAuth, (req, res) => {
+  const on = !!(req.body && req.body.on);
+  setConversationTest(req.params.id, on);
+  res.json({ ok: true, is_test: on });
+});
+app.get('/api/conversations/:id/order', needAuth, (req, res) => {
+  const shop = getShopSettings();
+  const view = (o) => o && { ...o, number: orderNumber(o), ...(o.status === 'draft' ? orderTotals(o, shop) : {}) };
+  res.json({ draft: view(getOpenOrder(req.params.id)), confirmed: view(getLastConfirmedOrder(req.params.id)) });
+});
+
 // ---- CRM (SafeCommerce order API) settings ----
 app.get('/api/crm/settings', needAuth, (req, res) => {
   res.json(getCrmSettingsPublic());
@@ -359,6 +447,20 @@ async function handleMessengerEvent(page, pageId, ev) {
     return;
   }
 
+  // A tap on a product card. Only the payload says which product it was, so the message
+  // is written here; Facebook's own copy has the same id and is then ignored.
+  const tap = /^AI_(WANT|MORE):(\d+)$/.exec((ev.postback && ev.postback.payload) || '');
+  const known = tap && findConversationByCustomer(pageId, psid);
+  if (known) {
+    const product = getProduct(tap[2]);
+    storeMessages(pageId, known.id, [{
+      id: ev.postback.mid || `tap_${psid}_${ev.timestamp}`,
+      from: { id: psid },
+      message: `${tap[1] === 'WANT' ? WANT_TITLE : DETAILS_TITLE}${product ? ': ' + product.name : ''}`,
+      created_time: new Date(Number(ev.timestamp) || Date.now()).toISOString(),
+    }], { trackUnread: true, emitEvents: true });
+  }
+
   // Pull the thread via Graph and store through the normal pipeline (phone/ad/AI-trigger).
   const result = await syncOneConversation(page, psid);
   if (!result) return;
@@ -478,6 +580,13 @@ app.post('/api/conversations/:id/send', needAuth, async (req, res) => {
     if (!text) return res.status(400).json({ error: 'খালি মেসেজ' });
     const conv = getConversation(req.params.id);
     if (!conv || !conv.customer_id) return res.status(404).json({ error: 'কথোপকথন পাওয়া যায়নি' });
+    if (conv.channel === 'practice') {
+      const id = 'practice_in_' + Date.now();
+      upsertConversation({ ...conv, last_message_at: new Date().toISOString(), last_message_text: text, last_from_page: 0, unread: 0 });
+      storeMessages(conv.page_id, conv.id, [{ id, from: { id: conv.customer_id }, message: text, created_time: new Date().toISOString() }],
+        { emitEvents: true, trackUnread: true });
+      return res.json({ ok: true, message: getMessages(conv.id, 5).find((m) => m.mid === id) });
+    }
 
     let result;
     if (conv.channel === 'whatsapp') {
@@ -521,6 +630,7 @@ app.post(
       if (!buf.length) return res.status(400).json({ error: 'কোনো ফাইল পাওয়া যায়নি' });
       const conv = getConversation(req.params.id);
       if (!conv || !conv.customer_id) return res.status(404).json({ error: 'কথোপকথন পাওয়া যায়নি' });
+      if (conv.channel === 'practice') return res.status(400).json({ error: 'টেস্ট চ্যাটে আপাতত শুধু লেখা পাঠানো যায়' });
 
       const mimeType = String(req.headers['x-file-type'] || req.headers['content-type'] || 'application/octet-stream').split(';')[0].trim();
       let rawName = 'attachment';
@@ -611,7 +721,7 @@ app.post('/api/conversations/:id/backfill', needAuth, async (req, res) => {
   try {
     const conv = getConversation(req.params.id);
     if (!conv) return res.status(404).json({ error: 'কথোপকথন পাওয়া যায়নি' });
-    if (conv.channel === 'whatsapp') {
+    if (conv.channel !== 'messenger') {
       return res.json({ ok: true, count: 0 });
     }
     const page = getPageById(conv.page_id);
@@ -726,6 +836,8 @@ app.post('/api/leads/:id/sync', needAuth, async (req, res) => {
         crm_unconfigured: 'CRM API URL বা কী সেট করা নেই',
         no_lead: 'লিড পাওয়া যায়নি',
         no_phone: 'এই লিডে ফোন নম্বর নেই',
+        test_chat: 'এটা টেস্ট চ্যাট, CRM-এ যায় না',
+        busy: 'এই অর্ডার এখনই CRM-এ যাচ্ছে, একটু পরে দেখুন',
       }[r.skipped] || 'CRM-এ পাঠানো যায়নি';
       return res.status(400).json({ error: reason });
     }

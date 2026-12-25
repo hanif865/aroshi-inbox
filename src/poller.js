@@ -4,7 +4,8 @@ import { broadcast } from './events.js';
 import { scheduleAiReply } from './ai.js';
 import { maybeAutoSyncLead } from './crm.js';
 import { matchOwnSend } from './ownSends.js';
-import { isSystemNotice } from './signals.js';
+import { extractPhone, isSystemNotice } from './signals.js';
+export { extractPhone };
 import {
   listPages,
   getConversation,
@@ -20,26 +21,6 @@ import {
 const INTERVAL = (Number(process.env.POLL_INTERVAL_SECONDS) || 12) * 1000;
 const CONV_LIMIT = Number(process.env.POLL_CONVERSATIONS) || 50;
 const MSG_LIMIT = Number(process.env.POLL_MESSAGES_PER_CONVERSATION) || 25;
-
-const BN = '০১২৩৪৫৬৭৮৯';
-function normalizeDigits(s) {
-  return (s || '').replace(/[০-৯]/g, (d) => String(BN.indexOf(d)));
-}
-
-// Extract a Bangladeshi mobile number (01XXXXXXXXX) from free text.
-export function extractPhone(text) {
-  const norm = normalizeDigits(text);
-  const tokens = norm.replace(/[^\d]/g, ' ').split(/\s+/).filter(Boolean);
-  for (let d of tokens) {
-    if (/^88\d{11}$/.test(d)) d = d.slice(2);
-    if (/^880\d{10}$/.test(d)) d = '0' + d.slice(3);
-    if (/^1[3-9]\d{8}$/.test(d)) d = '0' + d;
-    if (/^01[3-9]\d{8}$/.test(d)) return d;
-  }
-  const all = norm.replace(/\D/g, '');
-  const m = all.match(/01[3-9]\d{8}/);
-  return m ? m[0] : null;
-}
 
 function previewOf(m) {
   if (m && m.message) return m.message;

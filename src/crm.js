@@ -6,7 +6,9 @@ import {
   getLeadByConversation,
   getLeadByOrderId,
   getConversation,
+  getLastConfirmedOrder,
   getLastCustomerAt,
+  getOpenOrder,
   getPageById,
   setLeadCrmResult,
   insertMessageIfNew,
@@ -15,6 +17,7 @@ import {
 import { sendTaggedMessage, sendTextMessage } from './graph.js';
 import { broadcast } from './events.js';
 import { registerOwnSend } from './ownSends.js';
+import { orderGroups } from './catalog.js';
 
 // Unit price for an order of `qty` pieces. qty_prices holds bundle totals ("2=600, 3=850");
 // the CRM multiplies unitPrice × qty, so a bundle total is divided back per piece.
@@ -27,9 +30,32 @@ export function unitPriceFor(qty, lead, cfg) {
 }
 
 // Build the inbound-order request body from a lead + its conversation.
-function buildOrderBody(lead, conv, cfg, { includeOrderId = false } = {}) {
+function buildOrderItems(lead, conv, cfg) {
   const qty = Math.max(1, Number(lead.qty) || 1);
-  const unitPrice = unitPriceFor(qty, lead, cfg);
+  const order = conv && getLastConfirmedOrder(conv.id);
+  // Several items: exactly what the customer confirmed. A single item follows the lead,
+  // so staff can still correct the quantity in the Orders tab before pushing again.
+  if (order && order.items.length > 1) {
+    return orderGroups(order.items).flatMap((g) => g.lines.map((i) => ({
+      code: i.code || 'P' + i.product_id,
+      name: [i.name, i.size, i.color].filter(Boolean).join(' - '),
+      unitPrice: Math.round((g.total / g.qty) * 100) / 100,
+      qty: i.qty,
+    })));
+  }
+  if (order && order.items.length) {
+    const [i] = order.items;
+    return [{ code: i.code || 'P' + i.product_id, name: i.name, unitPrice: unitPriceFor(qty, lead, { unit_price: i.price, qty_prices: i.qty_prices }), qty }];
+  }
+  return [{
+    code: cfg.product_code || 'beltv1',
+    name: cfg.product_name || 'Slimming Belt',
+    unitPrice: unitPriceFor(qty, lead, cfg),
+    qty,
+  }];
+}
+
+function buildOrderBody(lead, conv, cfg, { includeOrderId = false } = {}) {
   const source =
     (conv && (conv.ad_source || conv.ad_title)) ||
     lead.ad_source ||
@@ -45,14 +71,7 @@ function buildOrderBody(lead, conv, cfg, { includeOrderId = false } = {}) {
     channel: lead.channel || 'messenger',
     contactRef: lead.customer_id || '',
     note: lead.note || 'Inbox order',
-    items: [
-      {
-        code: cfg.product_code || 'beltv1',
-        name: cfg.product_name || 'Slimming Belt',
-        unitPrice,
-        qty,
-      },
-    ],
+    items: buildOrderItems(lead, conv, cfg),
   };
   if (includeOrderId && lead.order_id) body.orderId = lead.order_id;
   return body;
@@ -81,7 +100,14 @@ async function postOrder(cfg, body) {
 
 // Push one lead to the CRM. Creates a new order, or updates it when order_id exists
 // (or force a create regardless). Returns { ok, action, orderId, amount }.
-export async function syncLeadToCrm(convId, { force = false } = {}) {
+const syncing = new Set(); // one push at a time per chat, so an order is never created twice
+export async function syncLeadToCrm(convId, opts = {}) {
+  if (syncing.has(convId)) return { ok: false, skipped: 'busy' };
+  syncing.add(convId);
+  try { return await pushLead(convId, opts); } finally { syncing.delete(convId); }
+}
+
+async function pushLead(convId, { force = false }) {
   const cfg = getCrmSettingsRaw();
   if (!cfg.enabled) return { ok: false, skipped: 'crm_disabled' };
   if (!cfg.api_url || !cfg.api_key) return { ok: false, skipped: 'crm_unconfigured' };
@@ -91,6 +117,7 @@ export async function syncLeadToCrm(convId, { force = false } = {}) {
   if (!lead.phone || !String(lead.phone).trim()) return { ok: false, skipped: 'no_phone' };
 
   const conv = getConversation(convId);
+  if (conv && conv.is_test) return { ok: false, skipped: 'test_chat' };
   const isUpdate = !force && !!lead.order_id;
   const body = buildOrderBody(lead, conv, cfg, { includeOrderId: isUpdate });
 
@@ -113,6 +140,7 @@ export async function maybeAutoSyncLead(convId) {
     const lead = getLeadByConversation(convId);
     if (!lead) return;
     if (lead.order_id) return; // already captured
+    if (getOpenOrder(convId)) return; // the agent is still taking this order
     const hasPhone = !!(lead.phone && String(lead.phone).trim());
     const hasAddress = !!(lead.address && String(lead.address).trim());
     if (!hasPhone || !hasAddress) return;
@@ -195,7 +223,7 @@ export async function handleSafeCommerceEvent(payload) {
   // Keep the order's latest stage on the lead so the bot can answer "আমার অর্ডার কই?".
   const known = d.orderId ? getLeadByOrderId(d.orderId) : null;
   const stage = orderStage(payload);
-  if (known && stage) {
+  if (known && stage && known.order_id === d.orderId) {
     setLeadCrmResult(known.conversation_id, { crm_status: stage });
     broadcast('lead', { id: known.id });
   }

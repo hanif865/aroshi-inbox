@@ -76,8 +76,28 @@ export function classifyConversation(conv, lead, history) {
   };
 }
 
-// ---- prices ----
+// ---- phone numbers ----
 const BN_DIGITS = '০১২৩৪৫৬৭৮৯';
+function normalizeDigits(s) {
+  return (s || '').replace(/[০-৯]/g, (d) => String(BN_DIGITS.indexOf(d)));
+}
+
+// Extract a Bangladeshi mobile number (01XXXXXXXXX) from free text.
+export function extractPhone(text) {
+  const norm = normalizeDigits(text);
+  const tokens = norm.replace(/[^\d]/g, ' ').split(/\s+/).filter(Boolean);
+  for (let d of tokens) {
+    if (/^88\d{11}$/.test(d)) d = d.slice(2);
+    if (/^880\d{10}$/.test(d)) d = '0' + d.slice(3);
+    if (/^1[3-9]\d{8}$/.test(d)) d = '0' + d;
+    if (/^01[3-9]\d{8}$/.test(d)) return d;
+  }
+  const all = norm.replace(/\D/g, '');
+  const m = all.match(/01[3-9]\d{8}/);
+  return m ? m[0] : null;
+}
+
+// ---- prices ----
 function asciiDigits(s) {
   return norm(s)
     .replace(/[০-৯]/g, (d) => String(BN_DIGITS.indexOf(d)))

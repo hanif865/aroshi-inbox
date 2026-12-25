@@ -126,6 +126,61 @@ CREATE TABLE IF NOT EXISTS nudge_settings (
   templates       TEXT DEFAULT '',
   updated_at      TEXT
 );
+
+CREATE TABLE IF NOT EXISTS products (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  name        TEXT NOT NULL,
+  code        TEXT DEFAULT '',
+  price       INTEGER NOT NULL,
+  qty_prices  TEXT DEFAULT '',
+  sizes       TEXT DEFAULT '[]',
+  colors      TEXT DEFAULT '[]',
+  description TEXT DEFAULT '',
+  keywords    TEXT DEFAULT '',
+  guide       TEXT DEFAULT '',
+  video_url   TEXT DEFAULT '',
+  files       TEXT DEFAULT '[]',
+  page_ids    TEXT DEFAULT '[]',
+  in_stock    INTEGER DEFAULT 1,
+  active      INTEGER DEFAULT 1,
+  created_at  TEXT,
+  updated_at  TEXT
+);
+
+CREATE TABLE IF NOT EXISTS shop_settings (
+  id               INTEGER PRIMARY KEY CHECK (id = 1),
+  agent_mode       TEXT DEFAULT 'off',
+  shop_name        TEXT DEFAULT 'Aroshi Shop',
+  default_call     TEXT DEFAULT 'আপু',
+  delivery_dhaka   INTEGER,
+  delivery_outside INTEGER,
+  time_dhaka       TEXT DEFAULT '১–২ দিন',
+  time_outside     TEXT DEFAULT '২–৩ দিন',
+  payment_text     TEXT DEFAULT 'ক্যাশ অন ডেলিভারি',
+  public_url       TEXT DEFAULT '',
+  updated_at       TEXT
+);
+INSERT OR IGNORE INTO shop_settings (id) VALUES (1);
+
+CREATE TABLE IF NOT EXISTS chat_orders (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  conversation_id TEXT NOT NULL,
+  status          TEXT DEFAULT 'draft',
+  items           TEXT DEFAULT '[]',
+  name            TEXT DEFAULT '',
+  phone           TEXT DEFAULT '',
+  address         TEXT DEFAULT '',
+  zone            TEXT DEFAULT '',
+  note            TEXT DEFAULT '',
+  delivery        INTEGER,
+  total           INTEGER,
+  summary_hash    TEXT DEFAULT '',
+  created_at      TEXT,
+  updated_at      TEXT,
+  confirmed_at    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_chat_orders_conv ON chat_orders(conversation_id, status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_orders_draft ON chat_orders(conversation_id) WHERE status = 'draft';
 `);
 
 // ---- migrate older (single-page) databases ----
@@ -169,6 +224,9 @@ ensureColumn('leads', 'crm_synced_at', 'TEXT');
 ensureColumn('crm_settings', 'sc_webhook_secret', 'TEXT');
 ensureColumn('conversations', 'last_nudge_at', 'TEXT');
 ensureColumn('conversations', 'nudge_count', 'INTEGER DEFAULT 0');
+ensureColumn('conversations', 'is_test', 'INTEGER DEFAULT 0'); // practice mode answers only these; never sent to the CRM
+ensureColumn('conversations', 'call_as', 'TEXT');              // how this customer is addressed (আপু / স্যার …)
+ensureColumn('leads', 'prev_order_ids', 'TEXT');               // CRM ids of earlier orders, as ",id1,id2,"
 // Smart reply tiers: debounce/quiet-gap delay (seconds) per priority tier.
 ensureColumn('ai_settings', 'reply_delay_new', 'INTEGER DEFAULT 12');   // new customer, no phone yet (high priority)
 ensureColumn('ai_settings', 'reply_delay_low', 'INTEGER DEFAULT 75');   // phone given / returning customer (de-prioritised ~10%)
@@ -295,7 +353,7 @@ export function getConversationsList(pageId) {
            c.last_message_at, c.last_message_text, c.last_from_page,
            c.last_read_at, c.updated_at,
            COALESCE(c.ai_paused, 0) AS ai_paused,
-           c.ai_paused_until, c.ai_status, c.ai_status_at,
+           c.ai_paused_until, c.ai_status, c.ai_status_at, COALESCE(c.is_test, 0) AS is_test,
            c.ad_id, c.ad_title, c.ad_url, c.ad_photo, c.ad_source,
            CASE
              WHEN COALESCE(c.local_unread, 0) > 0 THEN c.local_unread
@@ -458,7 +516,7 @@ export function setLeadPhoneIfEmpty(conversation_id, phone) {
 }
 
 export function getLeads(status, pageId) {
-  const where = [];
+  const where = [`COALESCE(l.channel, '') <> 'practice'`];
   const args = [];
   if (pageId && pageId !== 'all') { where.push('l.page_id = ?'); args.push(pageId); }
   if (status && status !== 'all') {
@@ -499,7 +557,8 @@ export function getLeadById(id) {
 export function getLeadByOrderId(orderId) {
   const oid = String(orderId || '').trim();
   if (!oid) return null;
-  return db.prepare(`SELECT * FROM leads WHERE order_id = ? ORDER BY updated_at DESC LIMIT 1`).get(oid);
+  return db.prepare(`SELECT * FROM leads WHERE order_id = ? ORDER BY updated_at DESC LIMIT 1`).get(oid)
+    || db.prepare(`SELECT * FROM leads WHERE instr(COALESCE(prev_order_ids, ''), ?) > 0 LIMIT 1`).get(`,${oid},`);
 }
 
 // Record the result of a CRM push on the lead (order id / status / amount).
@@ -957,6 +1016,7 @@ export function getNudgeCandidates({ minIso, maxIso, limit = 25 }) {
       AND c.last_message_at >= ?
       AND (l.order_id IS NULL OR l.order_id = '')
       AND (l.status IS NULL OR l.status NOT IN ('confirmed','done','cancelled','contacted'))
+      AND NOT EXISTS (SELECT 1 FROM chat_orders o WHERE o.conversation_id = c.id AND o.status = 'confirmed')
     ORDER BY c.last_message_at DESC
     LIMIT ?
   `).all(new Date().toISOString(), minIso, maxIso, Number(limit) || 25);
@@ -966,5 +1026,204 @@ export function markNudged(convId) {
   db.prepare(`UPDATE conversations SET nudge_count = COALESCE(nudge_count, 0) + 1, last_nudge_at = ? WHERE id = ?`)
     .run(new Date().toISOString(), String(convId));
 }
+
+// ---- shop settings + product catalogue (smart agent) ----
+export function getShopSettings() {
+  return db.prepare(`SELECT * FROM shop_settings WHERE id = 1`).get();
+}
+
+const text = (v, max = 200) => String(v ?? '').normalize('NFC').trim().slice(0, max);
+const BN_NUM = '০১২৩৪৫৬৭৮৯';
+const toNumber = (v) => {
+  const t = text(v, 20).replace(/[০-৯]/g, (d) => String(BN_NUM.indexOf(d))).replace(/[,৳\s]/g, '');
+  return t === '' ? null : Number(t);
+};
+function chargeOf(v) {
+  const n = toNumber(v);
+  if (n === null) return null;
+  if (!Number.isInteger(n) || n < 0) throw new Error('ডেলিভারি চার্জ ঠিক সংখ্যায় দিন (ফ্রি হলে 0)');
+  return n;
+}
+
+export function saveShopSettings(f = {}) {
+  const cur = getShopSettings();
+  const next = { ...cur };
+  for (const k of ['shop_name', 'default_call', 'time_dhaka', 'time_outside', 'payment_text']) {
+    if (k in f) next[k] = text(f[k], 80);
+  }
+  next.shop_name ||= 'Aroshi Shop';
+  for (const k of ['delivery_dhaka', 'delivery_outside']) if (k in f) next[k] = chargeOf(f[k]);
+  // Facebook downloads card images from here, so only a real https address is useful.
+  if ('public_url' in f && /^https:\/\/[^/\s]+$/.test(text(f.public_url))) next.public_url = text(f.public_url);
+  if (['off', 'practice', 'live'].includes(f.agent_mode)) next.agent_mode = f.agent_mode;
+  if (next.agent_mode !== 'off') {
+    const missing = agentMissing(next);
+    if (missing.length) throw new Error('আগে এগুলো ঠিক করুন: ' + missing.join(', '));
+  }
+  db.prepare(`
+    UPDATE shop_settings SET agent_mode = @agent_mode, shop_name = @shop_name, default_call = @default_call,
+      delivery_dhaka = @delivery_dhaka, delivery_outside = @delivery_outside, time_dhaka = @time_dhaka,
+      time_outside = @time_outside, payment_text = @payment_text, public_url = @public_url, updated_at = @updated_at
+    WHERE id = 1
+  `).run({ ...next, updated_at: new Date().toISOString() });
+  return getShopSettings();
+}
+
+// What still blocks the smart agent from being switched on.
+export function agentMissing(shop = getShopSettings()) {
+  const out = [];
+  if (!db.prepare(`SELECT 1 FROM products WHERE active = 1 LIMIT 1`).get()) out.push('অন্তত একটা প্রোডাক্ট');
+  if (shop.delivery_dhaka == null || shop.delivery_outside == null) out.push('ডেলিভারি চার্জ');
+  const ai = getAiSettingsRaw();
+  if (!(ai.provider === 'openai' ? ai.openai_api_key : ai.gemini_api_key)) out.push('AI API Key');
+  return out;
+}
+
+const LIST_COLUMNS = ['sizes', 'colors', 'files', 'page_ids'];
+function productRow(r) {
+  if (!r) return null;
+  const p = { ...r, in_stock: !!r.in_stock, active: !!r.active };
+  for (const k of LIST_COLUMNS) p[k] = safeParse(r[k] || '[]') || [];
+  return p;
+}
+
+export function listProducts() {
+  return db.prepare(`SELECT * FROM products ORDER BY active DESC, id ASC`).all().map(productRow);
+}
+
+export function getProduct(id) {
+  return productRow(db.prepare(`SELECT * FROM products WHERE id = ?`).get(Number(id)));
+}
+
+// Active products sold on one channel (a product with no channel chosen is sold on all).
+export function productsForPage(pageId) {
+  return listProducts().filter((p) => p.active
+    && (pageId === 'practice' || !p.page_ids.length || p.page_ids.includes(String(pageId))));
+}
+
+export function saveProduct(f = {}) {
+  const list = (v, max) => [...new Set((Array.isArray(v) ? v : String(v ?? '').split(/[,،\n]/)).map((x) => text(x, max)).filter(Boolean))];
+  const row = {
+    id: f.id ? Number(f.id) : null,
+    name: text(f.name, 80),
+    code: text(f.code, 60),
+    price: toNumber(f.price),
+    qty_prices: text(f.qty_prices),
+    sizes: JSON.stringify(list(f.sizes, 20).slice(0, 12)),
+    colors: JSON.stringify(list(f.colors, 20).slice(0, 12)),
+    description: text(f.description, 1500),
+    keywords: text(f.keywords, 400),
+    guide: text(f.guide, 1500),
+    video_url: text(f.video_url, 500),
+    files: JSON.stringify(list(f.files, 100).filter((x) => /^[a-z0-9]+\.(jpg|png|webp|gif|mp4)$/.test(x)).slice(0, 10)),
+    page_ids: JSON.stringify(list(f.page_ids, 60)),
+    in_stock: f.in_stock === false ? 0 : 1,
+    active: f.active === false ? 0 : 1,
+    now: new Date().toISOString(),
+  };
+  if (!row.name) throw new Error('প্রোডাক্টের নাম দিন');
+  if (!Number.isInteger(row.price) || row.price <= 0) throw new Error('দাম ঠিক সংখ্যায় দিন');
+  if (row.video_url && !/^https?:\/\//.test(row.video_url)) throw new Error('ভিডিও লিংক https:// দিয়ে শুরু হতে হবে');
+  if (row.id) {
+    const info = db.prepare(`
+      UPDATE products SET name = @name, code = @code, price = @price, qty_prices = @qty_prices, sizes = @sizes,
+        colors = @colors, description = @description, keywords = @keywords, guide = @guide, video_url = @video_url,
+        files = @files, page_ids = @page_ids, in_stock = @in_stock, active = @active, updated_at = @now
+      WHERE id = @id
+    `).run(row);
+    if (!info.changes) throw new Error('প্রোডাক্টটা পাওয়া যায়নি');
+    return getProduct(row.id);
+  }
+  const { lastInsertRowid } = db.prepare(`
+    INSERT INTO products (id, name, code, price, qty_prices, sizes, colors, description, keywords, guide, video_url,
+      files, page_ids, in_stock, active, created_at, updated_at)
+    VALUES (@id, @name, @code, @price, @qty_prices, @sizes, @colors, @description, @keywords, @guide, @video_url,
+      @files, @page_ids, @in_stock, @active, @now, @now)
+  `).run(row);
+  return getProduct(lastInsertRowid);
+}
+
+export function deleteProduct(id) {
+  db.prepare(`DELETE FROM products WHERE id = ?`).run(Number(id));
+}
+
+// ---- orders taken in the chat ----
+const DRAFT_DAYS = 7; // an unfinished order older than this is forgotten
+const orderRow = (r) => (r ? { ...r, items: safeParse(r.items) || [] } : null);
+
+export function getOpenOrder(convId) {
+  const since = new Date(Date.now() - DRAFT_DAYS * 24 * 3600_000).toISOString();
+  return orderRow(db.prepare(`SELECT * FROM chat_orders WHERE conversation_id = ? AND status = 'draft' AND updated_at >= ?`)
+    .get(String(convId), since));
+}
+
+export function getLastConfirmedOrder(convId) {
+  return orderRow(db.prepare(`SELECT * FROM chat_orders WHERE conversation_id = ? AND status = 'confirmed' ORDER BY id DESC LIMIT 1`)
+    .get(String(convId)));
+}
+
+export function saveOpenOrder(convId, order, { summary_hash } = {}) {
+  const now = new Date().toISOString();
+  const cur = getOpenOrder(convId);
+  const row = {
+    conversation_id: String(convId), items: JSON.stringify(order.items), name: order.name, phone: order.phone,
+    address: order.address, zone: order.zone, note: order.note,
+    summary_hash: summary_hash ?? (cur ? cur.summary_hash : ''), now,
+  };
+  if (cur) {
+    db.prepare(`UPDATE chat_orders SET items = @items, name = @name, phone = @phone, address = @address, zone = @zone,
+      note = @note, summary_hash = @summary_hash, updated_at = @now WHERE conversation_id = @conversation_id AND status = 'draft'`).run(row);
+  } else {
+    closeOpenOrder(convId); // an expired draft may still hold the slot
+    db.prepare(`INSERT INTO chat_orders (conversation_id, items, name, phone, address, zone, note, summary_hash, created_at, updated_at)
+      VALUES (@conversation_id, @items, @name, @phone, @address, @zone, @note, @summary_hash, @now, @now)`).run(row);
+  }
+  return getOpenOrder(convId);
+}
+
+export function closeOpenOrder(convId) {
+  return db.prepare(`UPDATE chat_orders SET status = 'cancelled', updated_at = ? WHERE conversation_id = ? AND status = 'draft'`)
+    .run(new Date().toISOString(), String(convId)).changes > 0;
+}
+
+// Confirms the draft and copies it onto the lead, where staff and the CRM sync read it.
+// Returns the confirmed order, or null if there was nothing left to confirm.
+export const confirmOpenOrder = db.transaction((convId, { delivery, total, lead_note }) => {
+  const cur = getOpenOrder(convId);
+  if (!cur) return null;
+  const now = new Date().toISOString();
+  db.prepare(`UPDATE chat_orders SET status = 'confirmed', delivery = ?, total = ?, confirmed_at = ?, updated_at = ? WHERE id = ?`)
+    .run(delivery, total, now, now, cur.id);
+  const one = cur.items.length === 1 ? cur.items[0] : { size: '', color: '' };
+  db.prepare(`
+    UPDATE leads SET customer_name = ?, phone = ?, address = ?, note = ?, status = 'new', qty = ?, size = ?, color = ?,
+      unit_price = NULL, crm_status = NULL, crm_amount = NULL,
+      prev_order_ids = CASE WHEN COALESCE(order_id, '') <> '' THEN COALESCE(prev_order_ids, ',') || order_id || ',' ELSE prev_order_ids END,
+      order_id = NULL, updated_at = ?
+    WHERE conversation_id = ?
+  `).run(cur.name, cur.phone, cur.address, lead_note, cur.items.reduce((n, i) => n + i.qty, 0), one.size, one.color, now, String(convId));
+  return getLastConfirmedOrder(convId);
+});
+
+export function setConversationCallAs(convId, callAs) {
+  db.prepare(`UPDATE conversations SET call_as = ? WHERE id = ?`).run(callAs, String(convId));
+}
+
+export function setConversationTest(convId, on) {
+  db.prepare(`UPDATE conversations SET is_test = ? WHERE id = ?`).run(on ? 1 : 0, String(convId));
+}
+
+// ---- practice chat (inside the inbox, no Facebook involved) ----
+export const PRACTICE_ID = 'practice_chat';
+export const resetPracticeChat = db.transaction(() => {
+  for (const [table, col] of [['messages', 'conversation_id'], ['chat_orders', 'conversation_id'], ['leads', 'conversation_id'], ['conversations', 'id']]) {
+    db.prepare(`DELETE FROM ${table} WHERE ${col} = ?`).run(PRACTICE_ID);
+  }
+  const who = { page_id: 'practice', channel: 'practice', customer_id: 'practice_customer', customer_name: 'টেস্ট কাস্টমার' };
+  upsertConversation({ id: PRACTICE_ID, ...who, last_message_text: 'এখানে কাস্টমার সেজে লিখুন' });
+  upsertLead({ conversation_id: PRACTICE_ID, ...who });
+  setConversationTest(PRACTICE_ID, true);
+  return PRACTICE_ID;
+});
 
 export default db;

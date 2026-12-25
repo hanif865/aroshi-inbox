@@ -557,8 +557,12 @@ export async function sendWaMedia(accountId, jid, { buffer, filename, mimeType, 
   return { message_id: `wa_${accountId}_${rawId}`, attType, raw: res };
 }
 
+export async function sendWaTyping(accountId, jid) {
+  await requireConnectedSocket(accountId).sendPresenceUpdate('composing', jid);
+}
+
 export function startWhatsApp() {
-  registerAiWaSender(sendWaText);
+  registerAiWaSender(sendWaText, { media: sendWaMedia, typing: sendWaTyping });
   const active = listActiveWaAccounts();
   for (const acc of active) {
     // Auto-connect accounts that already have saved credentials (or start QR session)

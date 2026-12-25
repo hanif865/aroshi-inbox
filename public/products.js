@@ -1,0 +1,348 @@
+// Products tab, practice chat, and how product cards / buttons / orders look in a chat.
+// Loaded before app.js; it uses app.js helpers ($, el, api, state …) only when called.
+const shopState = { shop: null, products: [], editing: null, files: [] };
+
+const AGENT_MODES = [
+  ['off', 'বন্ধ', 'এখনকার বট আগের মতোই সবাইকে উত্তর দেয়।'],
+  ['practice', 'প্র্যাকটিস', 'এজেন্ট শুধু টেস্ট চ্যাটে উত্তর দেয়। বাকি সবাইকে এখনকার বট।'],
+  ['live', 'লাইভ', 'এজেন্ট সব কাস্টমারকে উত্তর দেয়, যে চ্যানেলে প্রোডাক্ট আছে।'],
+];
+
+// Sends JSON and returns the answer, or throws with the server's own message.
+async function postJson(url, body, method = 'POST') {
+  const res = await api(url, { method, body: JSON.stringify(body || {}) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'কাজটা হয়নি, আবার চেষ্টা করুন');
+  return data;
+}
+
+const productFile = (f) => '/pub/products/' + encodeURIComponent(f);
+const isClip = (f) => f.endsWith('.mp4');
+const taka = (n) => toBnDigits(Number(n).toLocaleString('en-US')) + '৳';
+
+async function loadShop() {
+  try {
+    const data = await (await api('/api/shop')).json();
+    shopState.shop = data.shop;
+    shopState.products = data.products;
+  } catch { return; }
+  renderAgentModes();
+  fillShopForm();
+  renderProducts();
+}
+
+function renderAgentModes() {
+  const { shop } = shopState;
+  const box = $('#agentModes');
+  box.innerHTML = '';
+  for (const [mode, title, help] of AGENT_MODES) {
+    const b = el('button', 'mode-card' + (shop.agent_mode === mode ? ' on ' + mode : ''));
+    b.type = 'button';
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-checked', String(shop.agent_mode === mode));
+    b.appendChild(el('strong', null, title));
+    b.appendChild(el('span', null, help));
+    b.addEventListener('click', () => setAgentMode(mode));
+    box.appendChild(b);
+  }
+  const miss = $('#agentMissing');
+  miss.classList.toggle('hidden', !shop.missing.length);
+  miss.textContent = shop.missing.length ? 'এজেন্ট চালু করার আগে দরকার: ' + shop.missing.join(', ') : '';
+}
+
+async function setAgentMode(mode) {
+  if (mode === shopState.shop.agent_mode) return;
+  if (mode === 'live' && !confirm('এজেন্ট এখন থেকে আসল কাস্টমারদের উত্তর দেবে ও অর্ডার নেবে। চালু করব?')) return;
+  $('#agentModeErr').textContent = '';
+  try {
+    shopState.shop = (await postJson('/api/shop', { agent_mode: mode, public_url: location.origin })).shop;
+    renderAgentModes();
+  } catch (e) { $('#agentModeErr').textContent = e.message; }
+}
+
+const SHOP_FIELDS = {
+  'shop-name': 'shop_name', 'shop-call': 'default_call', 'shop-d1': 'delivery_dhaka', 'shop-d2': 'delivery_outside',
+  'shop-t1': 'time_dhaka', 'shop-t2': 'time_outside', 'shop-pay': 'payment_text',
+};
+function fillShopForm() {
+  for (const [id, key] of Object.entries(SHOP_FIELDS)) $('#' + id).value = shopState.shop[key] ?? '';
+}
+
+// ---------- product list + form ----------
+function renderProducts() {
+  const list = $('#productList');
+  list.innerHTML = '';
+  const { products } = shopState;
+  $('#productCount').textContent = products.length ? `${toBnDigits(products.length)}টি প্রোডাক্ট` : '';
+  if (!products.length) {
+    list.appendChild(el('p', 'muted', 'এখনো কোনো প্রোডাক্ট নেই। "+ নতুন প্রোডাক্ট" চাপলে CRM ট্যাবের পণ্যটা দিয়ে ফর্ম ভরে আসবে, ছবি আর বিবরণ যোগ করে সেভ করুন।'));
+    return;
+  }
+  for (const p of products) {
+    const row = el('div', 'product-row' + (p.active ? '' : ' inactive'));
+    const photo = p.files.find((f) => !isClip(f));
+    if (photo) {
+      const img = el('img', 'product-pic');
+      img.src = productFile(photo); img.alt = p.name; img.loading = 'lazy';
+      row.appendChild(img);
+    } else row.appendChild(el('div', 'product-pic none', 'ছবি নেই'));
+
+    const info = el('div', 'product-info');
+    info.appendChild(el('strong', null, p.name));
+    const bundles = [...String(p.qty_prices || '').matchAll(/(\d+)\s*=\s*(\d+)/g)].map((m) => `${toBnDigits(m[1])} পিস ${taka(m[2])}`);
+    info.appendChild(el('span', null, [`১ পিস ${taka(p.price)}`, ...bundles].join(' · ')));
+    const extra = [p.sizes.length && 'সাইজ ' + p.sizes.join(', '), p.colors.length && 'রং ' + p.colors.join(', '), p.code && 'কোড ' + p.code].filter(Boolean);
+    if (extra.length) info.appendChild(el('span', 'muted', extra.join(' · ')));
+    const tags = el('div', 'badges');
+    if (!p.in_stock) tags.appendChild(el('span', 'pill out', 'স্টক শেষ'));
+    if (!p.active) tags.appendChild(el('span', 'pill', 'বন্ধ'));
+    if (!p.code) tags.appendChild(el('span', 'pill out', 'CRM কোড নেই'));
+    for (const id of p.page_ids) tags.appendChild(el('span', 'pill page', pageName(id)));
+    if (tags.children.length) info.appendChild(tags);
+    row.appendChild(info);
+
+    const acts = el('div', 'product-acts');
+    const stock = el('button', 'ghost', p.in_stock ? 'স্টক শেষ করুন' : 'স্টকে আনুন');
+    stock.type = 'button';
+    stock.addEventListener('click', () => saveAndReload({ ...p, in_stock: !p.in_stock }));
+    const edit = el('button', 'ghost', 'এডিট');
+    edit.type = 'button';
+    edit.addEventListener('click', () => openProductForm(p));
+    const del = el('button', 'ghost danger', 'মুছুন');
+    del.type = 'button';
+    del.addEventListener('click', async () => {
+      if (!confirm(`"${p.name}" মুছে ফেলবেন? এটা ফেরানো যাবে না।`)) return;
+      try { await postJson('/api/products/' + p.id, {}, 'DELETE'); await loadShop(); } catch (e) { alert(e.message); }
+    });
+    acts.append(stock, edit, del);
+    row.appendChild(acts);
+    list.appendChild(row);
+  }
+}
+
+async function saveAndReload(p) {
+  try { await postJson('/api/products', p); await loadShop(); } catch (e) { alert(e.message); }
+}
+
+function openProductForm(p) {
+  shopState.editing = p && p.id ? p.id : null;
+  const v = p || {};
+  shopState.files = [...(v.files || [])];
+  $('#productFormTitle').textContent = shopState.editing ? 'প্রোডাক্ট এডিট' : 'নতুন প্রোডাক্ট';
+  $('#pr-name').value = v.name || '';
+  $('#pr-code').value = v.code || '';
+  $('#pr-price').value = v.price ?? '';
+  $('#pr-bundles').value = v.qty_prices || '';
+  $('#pr-sizes').value = (v.sizes || []).join(', ');
+  $('#pr-colors').value = (v.colors || []).join(', ');
+  $('#pr-desc').value = v.description || '';
+  $('#pr-keys').value = v.keywords || '';
+  $('#pr-guide').value = v.guide || '';
+  $('#pr-video').value = v.video_url || '';
+  $('#pr-stock').checked = v.in_stock !== false;
+  $('#pr-active').checked = v.active !== false;
+  $('#productErr').textContent = '';
+  const pages = $('#pr-pages');
+  pages.innerHTML = '';
+  for (const pg of state.pages) {
+    const lab = el('label');
+    const box = el('input');
+    box.type = 'checkbox'; box.value = pg.id; box.checked = (v.page_ids || []).includes(pg.id);
+    lab.append(box, ' ' + pg.name);
+    pages.appendChild(lab);
+  }
+  if (!state.pages.length) pages.appendChild(el('span', 'muted', 'এখনো কোনো চ্যানেল যোগ করা হয়নি।'));
+  renderThumbs();
+  $('#productForm').classList.remove('hidden');
+  $('#productForm').scrollIntoView({ block: 'nearest' });
+  $('#pr-name').focus();
+}
+
+function renderThumbs() {
+  const box = $('#pr-thumbs');
+  box.innerHTML = '';
+  shopState.files.forEach((f, i) => {
+    const t = el('div', 'pr-thumb');
+    const pic = el(isClip(f) ? 'video' : 'img');
+    pic.src = productFile(f);
+    if (!isClip(f)) pic.alt = `ছবি ${toBnDigits(i + 1)}`;
+    const x = el('button', null, '×');
+    x.type = 'button';
+    x.setAttribute('aria-label', 'ছবিটা বাদ দিন');
+    x.addEventListener('click', () => { shopState.files.splice(i, 1); renderThumbs(); });
+    t.append(pic, x);
+    box.appendChild(t);
+  });
+}
+
+async function uploadProductFiles(fileList) {
+  const err = $('#productErr');
+  err.textContent = '';
+  $('#pr-save').disabled = true;
+  try {
+    for (const file of fileList) {
+      if (shopState.files.length >= 10) { err.textContent = 'সর্বোচ্চ ১০টা ফাইল রাখা যায়।'; break; }
+      if (file.size > 20 * 1024 * 1024) { err.textContent = `${file.name} ২০ MB-র বেশি বড়।`; continue; }
+      const res = await api('/api/products/files', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { err.textContent = `${file.name}: ${data.error || 'আপলোড হয়নি'}`; continue; }
+      shopState.files.push(data.file);
+      renderThumbs();
+    }
+  } finally { $('#pr-save').disabled = false; }
+}
+
+async function newProduct() {
+  // The first product starts from what the CRM tab already knows.
+  if (shopState.products.length) return openProductForm(null);
+  let crm = {};
+  try { crm = await (await api('/api/crm/settings')).json(); } catch { /* an empty form is fine */ }
+  openProductForm({ name: crm.product_name, code: crm.product_code, price: crm.unit_price, qty_prices: crm.qty_prices });
+}
+
+async function openPractice(reset) {
+  try {
+    const { conversation_id } = await postJson('/api/practice', { reset });
+    await loadConversations();
+    switchTab('inbox');
+    await openThread(conversation_id);
+  } catch (e) { alert(e.message); }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  $('#practiceBtn').addEventListener('click', () => openPractice(false));
+  $('#newProductBtn').addEventListener('click', newProduct);
+  $('#pr-cancel').addEventListener('click', () => $('#productForm').classList.add('hidden'));
+  $('#pr-files').addEventListener('change', async (e) => { await uploadProductFiles([...e.target.files]); e.target.value = ''; });
+
+  $('#shopForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    $('#shopErr').textContent = '';
+    const body = { public_url: location.origin };
+    for (const [id, key] of Object.entries(SHOP_FIELDS)) body[key] = $('#' + id).value;
+    try {
+      shopState.shop = (await postJson('/api/shop', body)).shop;
+      renderAgentModes();
+      fillShopForm();
+      $('#shopSaved').textContent = '✔ সেভ হয়েছে';
+      setTimeout(() => { $('#shopSaved').textContent = ''; }, 2200);
+    } catch (err) { $('#shopErr').textContent = err.message; }
+  });
+
+  $('#productForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    $('#productErr').textContent = '';
+    $('#pr-save').disabled = true;
+    try {
+      await postJson('/api/products', {
+        id: shopState.editing,
+        name: $('#pr-name').value, code: $('#pr-code').value, price: $('#pr-price').value, qty_prices: $('#pr-bundles').value,
+        sizes: $('#pr-sizes').value, colors: $('#pr-colors').value, description: $('#pr-desc').value, keywords: $('#pr-keys').value,
+        guide: $('#pr-guide').value, video_url: $('#pr-video').value, files: shopState.files,
+        page_ids: [...document.querySelectorAll('#pr-pages input:checked')].map((x) => x.value),
+        in_stock: $('#pr-stock').checked, active: $('#pr-active').checked,
+      });
+      $('#productForm').classList.add('hidden');
+      await loadShop();
+    } catch (err) { $('#productErr').textContent = err.message; } finally { $('#pr-save').disabled = false; }
+  });
+});
+
+// ---------- inside a chat ----------
+const inPractice = () => state.activeConv === 'practice_chat';
+
+// In the practice chat a button does what it does for a customer; elsewhere it only shows
+// staff what the customer sees.
+function tapButton(label, message) {
+  const b = el('button', null, label);
+  b.type = 'button';
+  b.disabled = !inPractice();
+  b.addEventListener('click', async () => {
+    b.disabled = true;
+    try {
+      const data = await postJson('/api/conversations/practice_chat/send', { text: message });
+      appendMessagesIncremental([data.message], { forceScrollBottom: true, animateNew: true });
+    } catch (e) { alert(e.message); } finally { b.disabled = false; }
+  });
+  return b;
+}
+
+function productCardsNode(att) {
+  const wrap = el('div', 'chat-cards');
+  for (const c of att.cards || []) {
+    const card = el('div', 'chat-card');
+    if (c.image) {
+      const img = el('img');
+      img.src = c.image; img.alt = c.title; img.loading = 'lazy';
+      card.appendChild(img);
+    }
+    card.appendChild(el('strong', null, c.title));
+    card.appendChild(el('span', null, c.subtitle));
+    for (const b of c.buttons || []) card.appendChild(tapButton(b.title, `${b.title}: ${c.title}`));
+    wrap.appendChild(card);
+  }
+  return wrap;
+}
+
+function optionsNode(att) {
+  const wrap = el('div', 'chat-options');
+  for (const o of att.options || []) wrap.appendChild(tapButton(o, o));
+  return wrap;
+}
+
+// ---------- order box in the customer drawer ----------
+function orderPanelNode(conv) {
+  const box = el('div', 'order-panel');
+  box.id = 'orderPanel';
+  box.dataset.conv = conv.id;
+  fillOrderPanel(box, conv.id);
+  return box;
+}
+
+function refreshOrderPanel() {
+  const box = $('#orderPanel');
+  if (box) fillOrderPanel(box, box.dataset.conv);
+}
+
+async function fillOrderPanel(box, convId) {
+  let data;
+  try { data = await (await api('/api/conversations/' + encodeURIComponent(convId) + '/order')).json(); } catch { return; }
+  if (!box.isConnected || box.dataset.conv !== convId) return;
+  box.innerHTML = '';
+  if (data.draft) box.appendChild(orderCard(data.draft, '🛒 চলমান অর্ডার'));
+  if (data.confirmed) box.appendChild(orderCard(data.confirmed, '✅ কনফার্ম হওয়া অর্ডার ' + toBnDigits(data.confirmed.number)));
+
+  if (convId === 'practice_chat') {
+    const b = el('button', 'ghost', '🔄 টেস্ট চ্যাট নতুন করে শুরু');
+    b.type = 'button';
+    b.addEventListener('click', () => openPractice(true));
+    box.appendChild(b);
+    return;
+  }
+  const conv = state.conversations.find((c) => c.id === convId);
+  const lab = el('label', 'test-toggle');
+  const chk = el('input');
+  chk.type = 'checkbox';
+  chk.checked = !!(conv && conv.is_test);
+  chk.addEventListener('change', async () => {
+    try {
+      await postJson('/api/conversations/' + encodeURIComponent(convId) + '/test', { on: chk.checked });
+      loadConversations();
+    } catch (e) { chk.checked = !chk.checked; alert(e.message); }
+  });
+  lab.append(chk, ' 🧪 এটা আমার টেস্ট চ্যাট (প্র্যাকটিস মোডে এজেন্ট এখানে উত্তর দেবে, অর্ডার CRM-এ যাবে না)');
+  box.appendChild(lab);
+}
+
+function orderCard(o, title) {
+  const card = el('div', 'order-card');
+  card.appendChild(el('strong', null, title));
+  for (const i of o.items) {
+    card.appendChild(el('span', null, `${i.name} × ${toBnDigits(i.qty)}${[i.size, i.color].filter(Boolean).map((x) => ' · ' + x).join('')}`));
+  }
+  const delivery = o.delivery == null ? 'এলাকা জানা বাকি' : o.delivery ? taka(o.delivery) : 'ফ্রি';
+  card.appendChild(el('span', 'muted', `ডেলিভারি ${delivery}`));
+  if (o.items.length) card.appendChild(el('span', 'order-total', 'মোট ' + taka(o.total)));
+  for (const v of [o.phone, o.address, o.note]) if (v) card.appendChild(el('span', 'muted', v));
+  return card;
+}

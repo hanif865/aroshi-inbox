@@ -54,6 +54,12 @@
           </svg>
           <span class="tl">অর্ডার</span>
         </button>
+        <button data-tab="products" class="tab">
+          <svg class="ti-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/>
+          </svg>
+          <span class="tl">প্রোডাক্ট</span>
+        </button>
         <button data-tab="pages" class="tab">
           <svg class="ti-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="3"/>
@@ -407,6 +413,95 @@
     </section>
 
     <!-- CRM / Order integration (SafeCommerce) -->
+    <section id="tab-products" class="tabpane hidden">
+      <div class="channels-page">
+        <div class="channel-section">
+          <div class="channel-section-head">
+            <div>
+              <h2>🛍️ স্মার্ট সেলস এজেন্ট</h2>
+              <p class="muted">নিচের প্রোডাক্ট তালিকা দেখে কার্ড পাঠায়, চ্যাটেই পুরো অর্ডার নেয় আর বিল দেয়।</p>
+            </div>
+            <button type="button" id="practiceBtn" class="btn-primary">🧪 টেস্ট চ্যাট খুলুন</button>
+          </div>
+          <div class="mode-row" id="agentModes" role="radiogroup" aria-label="এজেন্টের মোড"></div>
+          <div id="agentMissing" class="agent-missing hidden"></div>
+          <div id="agentModeErr" class="err" role="alert"></div>
+
+          <form id="shopForm" class="ai-form">
+            <div class="ai-grid-2">
+              <div class="ai-field"><label for="shop-name">শপের নাম</label><input id="shop-name" type="text" maxlength="80" /></div>
+              <div class="ai-field"><label for="shop-call">কাস্টমারকে কী বলে ডাকবে</label>
+                <input id="shop-call" type="text" maxlength="20" list="callList" />
+                <datalist id="callList"><option>আপু</option><option>ভাইয়া</option><option>স্যার</option><option>ম্যাম</option></datalist>
+                <small class="ai-hint">কথায় স্পষ্ট বোঝা গেলে এজেন্ট নিজেই বদলে নেয়।</small></div>
+            </div>
+            <div class="ai-grid-2">
+              <div class="ai-field"><label for="shop-d1">ডেলিভারি চার্জ, ঢাকার ভেতরে (৳)</label><input id="shop-d1" type="text" inputmode="numeric" placeholder="ফ্রি হলে 0" /></div>
+              <div class="ai-field"><label for="shop-d2">ডেলিভারি চার্জ, ঢাকার বাইরে (৳)</label><input id="shop-d2" type="text" inputmode="numeric" placeholder="ফ্রি হলে 0" /></div>
+            </div>
+            <div class="ai-grid-2">
+              <div class="ai-field"><label for="shop-t1">সময়, ঢাকার ভেতরে</label><input id="shop-t1" type="text" /></div>
+              <div class="ai-field"><label for="shop-t2">সময়, ঢাকার বাইরে</label><input id="shop-t2" type="text" /></div>
+            </div>
+            <div class="ai-grid-2">
+              <div class="ai-field"><label for="shop-pay">পেমেন্ট</label><input id="shop-pay" type="text" /></div>
+            </div>
+            <div class="ai-form-actions">
+              <button type="submit" class="btn-primary">সেটিংস সেভ করুন</button>
+              <span id="shopSaved" class="saved-flash" role="status"></span>
+              <span id="shopErr" class="err" role="alert"></span>
+            </div>
+          </form>
+        </div>
+
+        <div class="channel-section">
+          <div class="channel-section-head">
+            <div><h2>প্রোডাক্ট</h2><p class="muted" id="productCount"></p></div>
+            <button type="button" id="newProductBtn" class="btn-primary">+ নতুন প্রোডাক্ট</button>
+          </div>
+          <form id="productForm" class="ai-form product-form hidden">
+            <h3 id="productFormTitle"></h3>
+            <div class="ai-grid-2">
+              <div class="ai-field"><label for="pr-name">নাম *</label><input id="pr-name" type="text" maxlength="80" required /></div>
+              <div class="ai-field"><label for="pr-code">CRM প্রোডাক্ট কোড</label><input id="pr-code" type="text" maxlength="60" placeholder="যেমন beltv1" />
+                <small class="ai-hint">SafeCommerce-এ যে কোড আছে সেটাই দিন, নইলে অর্ডার ভুল পণ্যে যাবে।</small></div>
+            </div>
+            <div class="ai-grid-2">
+              <div class="ai-field"><label for="pr-price">১ পিসের দাম (৳) *</label><input id="pr-price" type="text" inputmode="numeric" required /></div>
+              <div class="ai-field"><label for="pr-bundles">একাধিক পিসের মোট দাম</label><input id="pr-bundles" type="text" placeholder="2=600, 3=850" />
+                <small class="ai-hint">পিস=মোট দাম। না দিলে ১ পিসের দাম × পিস।</small></div>
+            </div>
+            <div class="ai-grid-2">
+              <div class="ai-field"><label for="pr-sizes">সাইজ</label><input id="pr-sizes" type="text" placeholder="M, L, XL" />
+                <small class="ai-hint">কমা দিয়ে। শেষ হওয়া সাইজ মুছে দিন।</small></div>
+              <div class="ai-field"><label for="pr-colors">রং</label><input id="pr-colors" type="text" placeholder="কালো, নীল" /></div>
+            </div>
+            <div class="ai-field"><label for="pr-desc">বিবরণ</label><textarea id="pr-desc" rows="4" maxlength="1500" placeholder="কী কাজে লাগে, কার জন্য, কী দিয়ে তৈরি…"></textarea></div>
+            <div class="ai-field"><label for="pr-keys">কাস্টমার আর কী নামে খোঁজে</label><input id="pr-keys" type="text" maxlength="400" placeholder="belt, পেটের বেল্ট, slimming" /></div>
+            <div class="ai-field"><label for="pr-guide">ব্যবহারের নিয়ম (চাইলে এটাই হুবহু পাঠাবে)</label><textarea id="pr-guide" rows="3" maxlength="1500"></textarea></div>
+            <div class="ai-field"><label for="pr-video">ভিডিও লিংক</label><input id="pr-video" type="url" placeholder="https://…" /></div>
+            <div class="ai-field">
+              <label for="pr-files">ছবি ও ছোট ভিডিও (প্রথম ছবিটা কার্ডে যাবে, সর্বোচ্চ ১০টা)</label>
+              <div id="pr-thumbs" class="pr-thumbs"></div>
+              <input id="pr-files" type="file" accept="image/jpeg,image/png,image/webp,image/gif,video/mp4" multiple />
+            </div>
+            <div class="ai-field"><label>কোন চ্যানেলে বিক্রি হয়</label><div id="pr-pages" class="pr-checks"></div>
+              <small class="ai-hint">কোনোটা না বাছলে সব চ্যানেলে।</small></div>
+            <div class="pr-checks">
+              <label><input id="pr-stock" type="checkbox" /> স্টকে আছে</label>
+              <label><input id="pr-active" type="checkbox" /> এজেন্টকে দেখাও</label>
+            </div>
+            <div class="ai-form-actions">
+              <button type="submit" id="pr-save" class="btn-primary">প্রোডাক্ট সেভ করুন</button>
+              <button type="button" id="pr-cancel" class="ghost">বাদ দিন</button>
+              <span id="productErr" class="err" role="alert"></span>
+            </div>
+          </form>
+          <div id="productList" class="product-list"></div>
+        </div>
+      </div>
+    </section>
+
     <section id="tab-crm" class="tabpane hidden">
       <div class="channels-page">
         <div class="channel-section">
@@ -550,6 +645,7 @@
   <!-- Toast Notifications -->
   <div id="toastStack" class="toast-stack" aria-live="polite"></div>
 
+  <script src="products.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
