@@ -3,6 +3,8 @@ import { fetchConversations, fetchConversationByUser } from './graph.js';
 import { broadcast } from './events.js';
 import { scheduleAiReply } from './ai.js';
 import { maybeAutoSyncLead } from './crm.js';
+import { matchOwnSend } from './ownSends.js';
+import { isSystemNotice } from './signals.js';
 import {
   listPages,
   getConversation,
@@ -61,7 +63,9 @@ export function storeMessages(pageId, convId, msgs, opts = {}) {
     let senderType = fromPage ? 'admin' : 'customer';
     // Facebook system notices + leftover automation notes arrive page-side but are NOT
     // human agent replies — mark them 'system' (shown as a centered note, not "admin").
-    if (fromPage && /\breplied to (an|your) ad\b|\bfollowed your Page\b|would like to send you messages|564030381383143|Auto-label added|Lead stage set to/i.test(text)) senderType = 'system';
+    if (fromPage && isSystemNotice(text)) senderType = 'system';
+    // An echo of our own send that beat the send call's response is still the bot's.
+    else if (fromPage) senderType = matchOwnSend(convId, text) || 'admin';
     const inserted = insertMessageIfNew({
       mid: m.id,
       conversation_id: convId,
@@ -73,7 +77,7 @@ export function storeMessages(pageId, convId, msgs, opts = {}) {
       created_time: m.created_time,
     });
     if (inserted) {
-      if (fromPage) newFromPage++;
+      if (senderType === 'admin') newFromPage++;
       insertedMsgs.push({
         mid: m.id,
         conversation_id: convId,
@@ -198,15 +202,24 @@ async function pollOnce() {
   for (const page of pages) {
     try {
       total += await pollPage(page, hadExistingConvs);
+      pollStatus.last_at = new Date().toISOString();
+      pollStatus.last_error = '';
     } catch (e) {
+      pollStatus.last_error = `${page.name}: ${e.message}`;
       console.error(`[poll] ${page.name} (${page.id}): ${e.message}`);
     }
   }
   return { pages: pages.length, convs: total };
 }
 
+const pollStatus = { enabled: true, last_at: null, last_error: '' };
+export function getPollStatus() {
+  return { ...pollStatus };
+}
+
 export function startPoller() {
   if (String(process.env.POLLER_ENABLED || '').toLowerCase() === 'false') {
+    pollStatus.enabled = false;
     console.log('[poll] ব্যাকআপ পোলার বন্ধ (webhook-only মোড) — চালু করতে POLLER_ENABLED=true দিন।');
     return;
   }

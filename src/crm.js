@@ -6,18 +6,30 @@ import {
   getLeadByConversation,
   getLeadByOrderId,
   getConversation,
+  getLastCustomerAt,
   getPageById,
   setLeadCrmResult,
   insertMessageIfNew,
   touchConversationOnSend,
 } from './db.js';
-import { sendTaggedMessage } from './graph.js';
+import { sendTaggedMessage, sendTextMessage } from './graph.js';
 import { broadcast } from './events.js';
+import { registerOwnSend } from './ownSends.js';
+
+// Unit price for an order of `qty` pieces. qty_prices holds bundle totals ("2=600, 3=850");
+// the CRM multiplies unitPrice × qty, so a bundle total is divided back per piece.
+export function unitPriceFor(qty, lead, cfg) {
+  if (Number(lead.unit_price)) return Number(lead.unit_price);
+  for (const m of String(cfg.qty_prices || '').matchAll(/(\d+)\s*=\s*(\d+)/g)) {
+    if (Number(m[1]) === qty) return Math.round((Number(m[2]) / qty) * 100) / 100;
+  }
+  return Number(cfg.unit_price) || 350;
+}
 
 // Build the inbound-order request body from a lead + its conversation.
 function buildOrderBody(lead, conv, cfg, { includeOrderId = false } = {}) {
   const qty = Math.max(1, Number(lead.qty) || 1);
-  const unitPrice = Number(lead.unit_price) || Number(cfg.unit_price) || 350;
+  const unitPrice = unitPriceFor(qty, lead, cfg);
   const source =
     (conv && (conv.ad_source || conv.ad_title)) ||
     lead.ad_source ||
@@ -166,14 +178,31 @@ export function decideFollowup(payload) {
   return { send, message, tag, orderId, psid, channel, consignmentId, event };
 }
 
+// The order stage an event reports ('' when it reports none, e.g. a note change).
+function orderStage(payload) {
+  const b = (payload && (payload.body || payload)) || {};
+  const data = b.data || {};
+  if (b.event === 'order.status_changed') return String(data.to || '');
+  if (b.event === 'order.courier_updated') return String(data.phase || data.status || '');
+  return '';
+}
+
 // Handle one SafeCommerce webhook event end-to-end: decide → find customer/page →
 // send the tagged Messenger message → log it into the inbox thread. Never throws.
 export async function handleSafeCommerceEvent(payload) {
   const d = decideFollowup(payload);
+
+  // Keep the order's latest stage on the lead so the bot can answer "আমার অর্ডার কই?".
+  const known = d.orderId ? getLeadByOrderId(d.orderId) : null;
+  const stage = orderStage(payload);
+  if (known && stage) {
+    setLeadCrmResult(known.conversation_id, { crm_status: stage });
+    broadcast('lead', { id: known.id });
+  }
   if (!d.send) return { ok: true, matched: false, reason: 'no_rule', event: d.event };
 
   // Find the lead/conversation this order maps to (created in the inbox, Phase 1).
-  const lead = d.orderId ? getLeadByOrderId(d.orderId) : null;
+  const lead = known;
   const psid = d.psid || (lead && lead.customer_id) || '';
   const pageId = lead && lead.page_id ? lead.page_id : '';
   const convId = lead && lead.conversation_id ? lead.conversation_id : '';
@@ -186,12 +215,39 @@ export async function handleSafeCommerceEvent(payload) {
     return { ok: true, matched: false, reason: 'no_page_token', orderId: d.orderId };
   }
 
-  await sendTaggedMessage(page, psid, d.message, d.tag);
+  // Inside 24h a normal message works; after that Meta only accepts tagged/template ones.
+  const lastAt = convId ? getLastCustomerAt(convId) : null;
+  const inWindow = !!lastAt && Date.now() - new Date(lastAt).getTime() < 24 * 3600_000;
+  let result;
+  try {
+    registerOwnSend(convId, d.message, 'bot');
+    result = inWindow
+      ? await sendTextMessage(page, psid, d.message)
+      : await sendTaggedMessage(page, psid, d.message, d.tag);
+  } catch (e) {
+    // Leave a note in the thread so staff can tell the customer another way.
+    if (convId) {
+      const why = inWindow ? e.message : 'কাস্টমারের শেষ মেসেজের ২৪ ঘণ্টা পার হয়ে গেছে';
+      const note = {
+        mid: 'sc_fail_' + d.event + '_' + Date.now(),
+        conversation_id: convId,
+        page_id: pageId,
+        from_page: 1,
+        sender_type: 'system',
+        text: `⚠️ অর্ডার আপডেট কাস্টমারের কাছে যায়নি (${why})। যা পাঠানোর কথা ছিল: ${d.message}`,
+        attachments: null,
+        created_time: new Date().toISOString(),
+      };
+      insertMessageIfNew(note);
+      broadcast('message', { conversation_id: convId, page_id: pageId, channel: 'messenger', messages: [note], incoming_count: 0 });
+    }
+    throw e;
+  }
 
   // Log the outgoing update into the conversation so it shows in the inbox.
   if (convId) {
     const created_time = new Date().toISOString();
-    const mid = 'sc_' + d.event + '_' + Date.now();
+    const mid = (result && result.message_id) || 'sc_' + d.event + '_' + Date.now();
     const msg = {
       mid,
       conversation_id: convId,

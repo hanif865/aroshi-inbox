@@ -176,6 +176,20 @@ ensureColumn('ai_settings', 'reply_delay_low', 'INTEGER DEFAULT 75');   // phone
 // to paste into Meta), and an optional app secret to validate payload signatures.
 ensureColumn('ai_settings', 'webhook_verify_token', 'TEXT');
 ensureColumn('ai_settings', 'webhook_app_secret', 'TEXT');
+// Bundle prices, e.g. "2=600" (2 pieces cost 600 in total).
+ensureColumn('crm_settings', 'qty_prices', 'TEXT');
+db.exec(`UPDATE crm_settings SET qty_prices = CASE WHEN product_code = 'beltv1' AND unit_price = 350 THEN '2=600' ELSE '' END WHERE qty_prices IS NULL`);
+// One-time repair: older rules mistook pre-sale questions ("রিটার্ন করা যাবে?") for
+// complaints and muted the bot for 30 days. Unmute those who never gave a phone or ordered.
+if (db.pragma('user_version', { simple: true }) < 1) {
+  db.prepare(`
+    UPDATE conversations SET ai_paused_until = NULL, ai_status = NULL
+    WHERE ai_paused_until > ?
+      AND id IN (SELECT conversation_id FROM leads
+                 WHERE COALESCE(phone, '') = '' AND COALESCE(order_id, '') = '' AND COALESCE(status, 'new') = 'new')
+  `).run(new Date(Date.now() + 2 * 24 * 3600_000).toISOString());
+  db.pragma('user_version = 1');
+}
 db.exec(`CREATE INDEX IF NOT EXISTS idx_conv_page ON conversations(page_id, last_message_at)`);
 db.exec(`UPDATE conversations SET channel = 'messenger' WHERE channel IS NULL OR channel = ''`);
 db.exec(`UPDATE leads SET channel = 'messenger' WHERE channel IS NULL OR channel = ''`);
@@ -355,6 +369,23 @@ export function setConversationAiPaused(convId, paused) {
 export function pauseConversationAiUntil(convId, untilIso) {
   db.prepare(`UPDATE conversations SET ai_paused_until = ?, updated_at = ? WHERE id = ?`)
     .run(untilIso || null, new Date().toISOString(), convId);
+}
+
+// Threads whose last bot decision means "still owed an answer" and that are not paused now.
+export function getRecoverableConversations(sinceIso) {
+  return db.prepare(`
+    SELECT id, ai_status, ai_status_at FROM conversations
+    WHERE ai_status IN ('waiting', 'generating', 'handover_active', 'error')
+      AND COALESCE(ai_paused, 0) = 0
+      AND (ai_paused_until IS NULL OR ai_paused_until <= ?)
+      AND last_message_at >= ?
+    ORDER BY last_message_at ASC
+  `).all(new Date().toISOString(), sinceIso);
+}
+
+const _lastCustomerAt = db.prepare(`SELECT MAX(created_time) AS t FROM messages WHERE conversation_id = ? AND from_page = 0`);
+export function getLastCustomerAt(convId) {
+  return _lastCustomerAt.get(String(convId || '')).t || null;
 }
 
 const _setAiStatus = db.prepare(`UPDATE conversations SET ai_status = ?, ai_status_at = ? WHERE id = ?`);
@@ -779,8 +810,8 @@ function ensureCrmSettingsRow() {
     const now = new Date().toISOString();
     const secret = crypto.randomBytes(16).toString('hex');
     db.prepare(`
-      INSERT INTO crm_settings (id, enabled, auto_create, api_url, store_id, auth_header, api_key, product_code, product_name, unit_price, default_source, sc_webhook_secret, updated_at)
-      VALUES (1, 0, 1, 'https://safecommerce.net/api/inbound/order', ?, 'Authorization', ?, 'beltv1', 'Slimming Belt', 350, 'messenger', ?, ?)
+      INSERT INTO crm_settings (id, enabled, auto_create, api_url, store_id, auth_header, api_key, product_code, product_name, unit_price, qty_prices, default_source, sc_webhook_secret, updated_at)
+      VALUES (1, 0, 1, 'https://safecommerce.net/api/inbound/order', ?, 'Authorization', ?, 'beltv1', 'Slimming Belt', 350, '2=600', 'messenger', ?, ?)
     `).run(
       process.env.SAFECOMMERCE_STORE_ID || '',
       process.env.SAFECOMMERCE_API_KEY || '',
@@ -811,6 +842,7 @@ export function getCrmSettingsPublic() {
     product_code: s.product_code || 'beltv1',
     product_name: s.product_name || 'Slimming Belt',
     unit_price: Number(s.unit_price ?? 350),
+    qty_prices: s.qty_prices || '',
     default_source: s.default_source || 'messenger',
     sc_webhook_secret: s.sc_webhook_secret || '',
   };
@@ -829,16 +861,17 @@ export function saveCrmSettings(fields = {}) {
   const productCode = fields.product_code !== undefined ? (String(fields.product_code).trim() || 'beltv1') : cur.product_code;
   const productName = fields.product_name !== undefined ? (String(fields.product_name).trim() || 'Slimming Belt') : cur.product_name;
   const unitPrice = fields.unit_price !== undefined ? Math.max(0, Number(fields.unit_price) || 0) : cur.unit_price;
+  const qtyPrices = fields.qty_prices !== undefined ? String(fields.qty_prices).trim() : (cur.qty_prices || '');
   const defaultSource = fields.default_source !== undefined ? (String(fields.default_source).trim() || 'messenger') : cur.default_source;
 
   db.prepare(`
     UPDATE crm_settings
     SET enabled = ?, auto_create = ?, api_url = ?, store_id = ?, auth_header = ?, api_key = ?,
-        product_code = ?, product_name = ?, unit_price = ?, default_source = ?, updated_at = ?
+        product_code = ?, product_name = ?, unit_price = ?, qty_prices = ?, default_source = ?, updated_at = ?
     WHERE id = 1
   `).run(
     enabled, autoCreate, apiUrl, storeId, authHeader, apiKey,
-    productCode, productName, unitPrice, defaultSource, new Date().toISOString()
+    productCode, productName, unitPrice, qtyPrices, defaultSource, new Date().toISOString()
   );
   return getCrmSettingsPublic();
 }

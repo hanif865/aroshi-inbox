@@ -44,4 +44,4 @@ export function getPage(id) {
   return BY_ID.get(String(id));
 }
 
-export const GRAPH_VERSION = process.env.GRAPH_VERSION || 'v21.0';
+export const GRAPH_VERSION = process.env.GRAPH_VERSION || 'v24.0';

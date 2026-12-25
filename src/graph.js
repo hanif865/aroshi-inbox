@@ -44,6 +44,14 @@ export async function fetchConversationByUser(page, psid, msgLimit = 25) {
   return (data.data && data.data[0]) || null;
 }
 
+// Which webhook fields each app subscribed to this page receives (read-only check).
+export async function fetchSubscribedApps(page) {
+  const url = `${BASE}/${V}/${page.id}/subscribed_apps` +
+    `?fields=name,subscribed_fields&access_token=${encodeURIComponent(page.token)}`;
+  const data = await graphGet(url);
+  return data.data || [];
+}
+
 // Older messages for one conversation (on-demand backfill).
 export async function fetchConversationMessages(page, convId, limit = 100) {
   const url =
@@ -109,8 +117,9 @@ export async function sendTextMessage(page, psid, text) {
   return data;
 }
 
-// Send a message with a Messenger message tag (e.g. POST_PURCHASE_UPDATE) so it can
-// be delivered outside the 24-hour window. Used for order-status follow-ups.
+// Send a message with a Messenger message tag (e.g. POST_PURCHASE_UPDATE) outside the
+// 24-hour window. Meta retired this tag in April 2026 (error code 100), so callers must
+// expect a failure; utility message templates are the replacement.
 export async function sendTaggedMessage(page, psid, text, tag = 'POST_PURCHASE_UPDATE') {
   if (!psid) throw new Error('কাস্টমার আইডি পাওয়া যায়নি।');
   const url = `${BASE}/${V}/${page.id}/messages?access_token=${encodeURIComponent(page.token)}`;

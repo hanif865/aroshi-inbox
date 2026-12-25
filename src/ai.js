@@ -7,6 +7,7 @@ import {
   getLeadByConversation,
   getMessages,
   getPageById,
+  getRecoverableConversations,
   insertMessageIfNew,
   pauseConversationAiUntil,
   setAiStatus,
@@ -14,9 +15,14 @@ import {
 } from './db.js';
 import { sendTextMessage } from './graph.js';
 import { broadcast } from './events.js';
+import { registerOwnSend } from './ownSends.js';
+import { classifyConversation, isSystemMessage, priceViolation, unansweredCustomerMessages } from './signals.js';
 
 const pendingTimers = new Map(); // convId -> Timeout
 const inFlight = new Set();      // convId currently generating/sending
+const rerun = new Set();         // convId whose timer fired while a reply was in flight
+const answered = new Map();      // convId -> mids the bot had read when it last replied
+const errorTries = new Map();    // convId -> consecutive failed attempts
 
 // Registered by whatsapp.js at startup to avoid circular imports
 let waSender = null;
@@ -55,6 +61,9 @@ export function markHumanReplied(convId) {
   const mins = Number(settings.handover_minutes || 0);
   if (mins > 0) {
     const until = new Date(Date.now() + mins * 60_000).toISOString();
+    // A complaint hand-off pauses for much longer; a staff reply must not shorten it.
+    const conv = getConversation(convId);
+    if (conv && conv.ai_paused_until && new Date(conv.ai_paused_until) > new Date(until)) return;
     pauseConversationAiUntil(convId, until);
     recordAiStatus(convId, 'handover_active', { ai_paused_until: until });
   }
@@ -70,7 +79,7 @@ function shouldAiReply(conv) {
 
   if (conv.ai_paused) return { ok: false, reason: 'conv_paused' };
   if (conv.ai_paused_until && new Date(conv.ai_paused_until).getTime() > Date.now()) {
-    return { ok: false, reason: 'handover_active' };
+    return { ok: false, reason: conv.ai_status === 'complaint_handoff' ? 'complaint_handoff' : 'handover_active' };
   }
 
   const provider = chCfg.provider || settings.provider || 'gemini';
@@ -120,25 +129,14 @@ const BEHAVIOUR_FRAMEWORK = `# তুমি কে
 # আপত্তি ও "পরে নিব" (শুধু নতুন বিক্রি মোডে)
 - "পরে জানাবো/ভেবে দেখি/দাম বেশি" শুনে হাল ছাড়বে না: আগে সহানুভূতি, তারপর একটা কারণ (অফার/ফ্রি ডেলিভারি/ক্যাশ অন ডেলিভারি—রিস্ক নেই), প্রতিবার আলাদা কথায়। সর্বোচ্চ ১–২ বার; স্পষ্ট "না" বললে বিনয়ে থেমে যাও।
 - লক্ষ্য নরমভাবে নম্বরটা নেওয়া: "এখন কনফার্ম না করলেও সমস্যা নেই আপু, নম্বরটা দিন—একজন সব বুঝিয়ে বলবে।"
+- ডেলিভারি চার্জ/সময়, ক্যাশ অন ডেলিভারি — কেনার আগের সাধারণ প্রশ্ন; [শপের তথ্য] থেকে সরাসরি উত্তর দাও।
+- কেনার আগে রিটার্ন/চেঞ্জের নিয়ম জানতে চাইলে [শপের তথ্য]-এ থাকলে সেটাই বলো; না থাকলে নিয়ম বানাবে না, বলো প্রতিনিধি নিশ্চিত করে জানাবে।
 
 # ফোন পাওয়ার পর
 - ফোন পেলে একবার আন্তরিকভাবে আশ্বস্ত করো (প্রতিবার নিজের ভাষায়): প্রতিনিধি একটু পরে কল দিয়ে কনফার্ম করবে। এরপর আর নতুন করে বিক্রি বা একই লাইন বারবার নয়; ছোট প্রশ্নে এক লাইনে উত্তর।
 
 # সীমা
 - রোগ নিরাময়/নিশ্চিত ফলের দাবি নয়। শরীরের ছবি নিয়ে মন্তব্য নয়।`;
-
-const POST_PURCHASE_RE = /(হাতে\s*পে|পেয়ে\s*গেছি|পাইছি|পাইলাম|পেলাম|hate\s*pai|peyechi|peye\s*gechi|পার্সেল|parcel|কুরিয়ার|courier|ডেলিভার|deliver|কবে\s*পাব|কখন\s*পাব|চেঞ্জ|change|পরিবর্তন|রিটার্ন|return|ফেরত|বাতিল|cancel|নষ্ট|কাজ\s*কর(ে|ছে)\s*না|অভিযোগ|নকল|ভাঙ্গা|ভাঙা)/i;
-
-function latestCustomerText(history) {
-  for (let i = history.length - 1; i >= 0; i--) {
-    if (!history[i].from_page) return (history[i].text || '').toLowerCase();
-  }
-  return '';
-}
-
-// Complaint / cancel / refund / defective — an already-ordered customer who is upset.
-// Kept narrower than POST_PURCHASE_RE so pre-sale doubts ("এটা কি নকল?") don't trigger it.
-const COMPLAINT_RE = /(চেঞ্জ|change\b|পরিবর্তন|রিটার্ন|return\b|ফেরত|বাতিল|cancel|ক্যান্সেল|নষ্ট|কাজ\s*কর(ে|ছে)?\s*না|কাজ\s*হয়\s*নি|কাজ\s*হচ্ছে\s*না|অভিযোগ|ভাঙ্গা|ভাঙা|টাকা\s*(বেশি|কেটে|নিল|নিয়ে|ফেরত)|বেশি\s*টাকা|প্রতারণা|ঠকা|ঠকাইছ|refund|নকল\s*(দিয়|পাঠা|মাল|পণ্য))/i;
 
 // Trivial acknowledgements that need no reply (used for de-prioritised tiers).
 function isTrivialMessage(text) {
@@ -157,28 +155,15 @@ function isTrivialMessage(text) {
   return s.length < 2;
 }
 
-// Customer messages received AFTER our last outgoing (page) message — i.e. still unanswered.
-function unansweredCustomerTexts(history) {
-  let idx = -1;
-  for (let i = history.length - 1; i >= 0; i--) {
-    if (history[i].from_page) { idx = i; break; }
-  }
-  return history.slice(idx + 1).filter((m) => !m.from_page).map((m) => (m.text || '').trim()).filter(Boolean);
+// Oldest-first history without Facebook's own notices ("… replied to an ad" etc.),
+// which are neither the customer's words nor a reply from us.
+function realHistory(convId, limit) {
+  return getMessages(convId, limit).filter((m) => !isSystemMessage(m));
 }
 
-// Priority tier: 'complaint' (hard handoff), 'low' (de-prioritised), 'high' (new lead).
-function classifyConversation(conv, lead, history) {
-  const latest = latestCustomerText(history);
-  const status = (lead && lead.status ? String(lead.status).toLowerCase() : '');
-  const hasPhone = !!(lead && lead.phone && String(lead.phone).trim());
-  const hasOrder = !!(lead && (lead.order_id || lead.crm_status));
-  const oldCustomer = ['done', 'cancelled', 'confirmed', 'contacted'].includes(status) || hasPhone || hasOrder || POST_PURCHASE_RE.test(latest);
-  const complaint = oldCustomer && COMPLAINT_RE.test(latest);
-  let tier;
-  if (complaint) tier = 'complaint';
-  else if (hasPhone || oldCustomer) tier = 'low';
-  else tier = 'high';
-  return { tier, hasPhone, oldCustomer, complaint };
+function onlyTrivialPending(history) {
+  const pending = unansweredCustomerMessages(history);
+  return pending.length > 0 && pending.every((m) => !m.attachments && isTrivialMessage(m.text));
 }
 
 function delayMsForTier(tier, settings) {
@@ -191,8 +176,8 @@ const COMPLAINT_HANDOFF = 'এই ব্যাপারটা আমি ঠি�
 
 // ---- Post-processor guardrails ----
 const BANNED_RE = /(\ba\.?i\b|\bbot\b|\bsystem\b|\bserver\b|এআই|এ\.?আই|\bবট\b|সিস্টেম|সার্ভার)/i;
-const BAD_PRICE_RE = /(৭০০|১২০০|৮০০|700|1200|800)/;
-const TWO_PCS_RE = /(২\s*(পিস|টা|পিছ|পিচ|pcs?|piece)|দুই\s*(টা|পিস|পিছ)|2\s*(pcs?|piece|ta))/i;
+// Sent when the model keeps quoting a price that is not in the shop note.
+const PRICE_UNSURE = 'দামটা একটু নিশ্চিত হয়ে জানাচ্ছি আপু 🙂 একটু সময় দিন।';
 const SALAM_RE = /(আসসালাম|assalam|সালাম)/i;
 
 function normalizeForCompare(s) {
@@ -214,25 +199,18 @@ function similarity(a, b) {
 }
 
 // Returns a short reason string if the reply breaks a rule, else null.
-function guardViolation(reply, { priorPageReplies = [], twoPcs = false, hasPriorPageMsg = false } = {}) {
+function guardViolation(reply, { priorPageReplies = [], hasPriorPageMsg = false, prices = {} } = {}) {
   const r = (reply || '').trim();
   if (!r) return 'empty';
   if (BANNED_RE.test(r)) return 'banned-word';
-  if (BAD_PRICE_RE.test(r)) return 'bad-price';
-  if (/(৬০০|600)/.test(r) && !twoPcs) return 'price-600-without-2pcs';
+  const priceIssue = priceViolation(r, prices);
+  if (priceIssue) return priceIssue;
   if ((r.match(/[?？]/g) || []).length > 1) return 'multi-question';
   if (hasPriorPageMsg && SALAM_RE.test(r)) return 'repeat-salam';
   for (const prev of priorPageReplies) {
     if (prev && similarity(r, prev) >= 0.7) return 'too-similar';
   }
   return null;
-}
-
-// Wrong prices must never reach the customer — final hard fix (600 is the only 2-pc price).
-function sanitizePrice(text) {
-  return (text || '')
-    .replace(/৭০০/g, '৬০০').replace(/৮০০/g, '৬০০').replace(/১২০০/g, '৬০০')
-    .replace(/\b700\b/g, '600').replace(/\b800\b/g, '600').replace(/\b1200\b/g, '600');
 }
 
 function priorPageReplies(history, n = 2) {
@@ -243,21 +221,24 @@ function priorPageReplies(history, n = 2) {
   return out;
 }
 
-// Generate, then re-generate at higher temperature if a guardrail is tripped.
+// Generate, then re-generate at higher temperature if a guardrail is tripped. A price
+// that is not in the shop note never reaches the customer.
 async function generateReplyWithGuards({ provider, apiKey, model, systemPrompt, messages, guards }) {
   const temps = [0.6, 0.85, 0.95];
-  let last = '';
-  for (let i = 0; i < temps.length; i++) {
-    const text = await generateAiText({ provider, apiKey, model, systemPrompt, messages, temperature: temps[i] });
-    last = text;
-    if (!guardViolation(text, guards)) return sanitizePrice(text);
+  let usable = '';
+  for (const temperature of temps) {
+    const text = await generateAiText({ provider, apiKey, model, systemPrompt, messages, temperature });
+    const issue = guardViolation(text, guards);
+    if (!issue) return { text, priceUnsure: false };
+    if (issue !== 'bad-price') usable = text;
   }
-  return sanitizePrice(last); // best effort; prices at least forced correct
+  return usable ? { text: usable, priceUnsure: false } : { text: PRICE_UNSURE, priceUnsure: true };
 }
 
 // Send one text reply and log/broadcast it. Shared by the normal and complaint paths.
 async function sendReply(freshConv, text) {
   let result;
+  registerOwnSend(freshConv.id, text, 'bot');
   if (freshConv.channel === 'whatsapp') {
     if (!waSender) throw new Error('WhatsApp sender not registered');
     result = await waSender(freshConv.page_id, freshConv.customer_id, text);
@@ -296,8 +277,8 @@ function crmStatusText(raw) {
   const s = String(raw || '').toLowerCase();
   if (!s) return '';
   if (/(cancel|return|refund|ফেরত|বাতিল)/.test(s)) return 'অর্ডার বাতিল/ফেরত হয়েছে।';
-  if (/(deliver|done|complete)/.test(s)) return 'অর্ডার ডেলিভার হয়ে গেছে।';
   if (/(assigned_for_delivery|out_for_delivery|out-for)/.test(s)) return 'অর্ডার আজ ডেলিভারির জন্য বের হয়েছে।';
+  if (/(deliver|done|complete)/.test(s)) return 'অর্ডার ডেলিভার হয়ে গেছে।';
   if (/(ship|transit|courier|dispatch)/.test(s)) return 'অর্ডার কুরিয়ারে পাঠানো হয়েছে, পথে আছে।';
   if (/(confirm|pack)/.test(s)) return 'অর্ডার কনফার্ম হয়েছে, প্যাকিং/প্রসেসিং চলছে।';
   if (/(created|updated|processing|pending)/.test(s)) return 'অর্ডার সিস্টেমে নেওয়া হয়েছে, প্রসেসিং চলছে।';
@@ -307,9 +288,8 @@ function crmStatusText(raw) {
 // Decides sales vs support mode from the lead/order record + the latest customer message.
 function buildOrderContext(conv, lead, history) {
   const status = (lead && lead.status ? String(lead.status).toLowerCase() : '');
-  const hasPhone = !!(lead && lead.phone && String(lead.phone).trim());
+  const { hasPhone, gavePhone, saysOrdered } = classifyConversation(conv, lead, history);
   const hasAddress = !!(lead && lead.address && String(lead.address).trim());
-  const postPurchaseMsg = POST_PURCHASE_RE.test(latestCustomerText(history));
   const orderId = lead && lead.order_id ? String(lead.order_id).trim() : '';
   const crmStage = crmStatusText(lead && lead.crm_status);
   const hasOrder = !!(orderId || crmStage);
@@ -321,8 +301,8 @@ function buildOrderContext(conv, lead, history) {
   else if (status === 'confirmed') { stageText = 'এই কাস্টমারের অর্ডার আগেই কনফার্ম করা আছে।'; support = true; }
   else if (status === 'contacted') { stageText = 'এই কাস্টমারকে আগে কল করা হয়েছে, অর্ডার প্রসেসে আছে।'; support = true; }
   else if (hasOrder) { stageText = 'এই কাস্টমারের আগের অর্ডার আছে — পুরাতন কাস্টমার।'; support = true; }
-  else if (hasPhone) { stageText = 'এই কাস্টমার আগেই ফোন নম্বর দিয়েছে, অর্ডার প্রসেসে আছে।'; support = true; }
-  else if (postPurchaseMsg) { stageText = 'কাস্টমারের মেসেজ অনুযায়ী সে আগে থেকেই অর্ডার/ডেলিভারি সংক্রান্ত কথা বলছে (পুরাতন কাস্টমার হতে পারে)।'; support = true; }
+  else if (gavePhone) { stageText = 'এই কাস্টমার আগেই ফোন নম্বর দিয়েছে, অর্ডার প্রসেসে আছে।'; support = true; }
+  else if (saysOrdered) { stageText = 'কাস্টমারের মেসেজ অনুযায়ী সে আগে থেকেই অর্ডার/ডেলিভারি সংক্রান্ত কথা বলছে (পুরাতন কাস্টমার হতে পারে)।'; support = true; }
   else { stageText = 'এই কাস্টমার নতুন — এখনো ফোন/অর্ডার নেওয়া হয়নি।'; support = false; }
 
   const lines = ['[অর্ডার কনটেক্সট]', '- অবস্থা: ' + stageText];
@@ -340,9 +320,10 @@ function buildOrderContext(conv, lead, history) {
   if (lead && lead.size) items.push('সাইজ ' + lead.size);
   if (lead && lead.color) items.push('রঙ ' + lead.color);
   if (items.length) lines.push('- অর্ডার বিবরণ: ' + items.join(', '));
-  if (hasPhone) lines.push('- ফোন অলরেডি নেওয়া আছে — আর ফোন চাইবে না।');
+  if (hasPhone && !gavePhone) lines.push('- WhatsApp নম্বর জানা আছে — আলাদা করে ফোন চাইবে না; নিতে রাজি হলে নাম, পূর্ণ ঠিকানা আর কয় পিস জেনে নাও।');
+  else if (hasPhone) lines.push('- ফোন অলরেডি নেওয়া আছে — আর ফোন চাইবে না।');
   if (hasAddress) lines.push('- ঠিকানাও নেওয়া আছে।');
-  if (postPurchaseMsg) lines.push('- ⚠️ কাস্টমারের শেষ মেসেজ পোস্ট-পারচেজ/সাপোর্ট সংক্রান্ত — বিক্রির কথা তুলবে না।');
+  if (saysOrdered) lines.push('- ⚠️ কাস্টমারের শেষ মেসেজ পোস্ট-পারচেজ/সাপোর্ট সংক্রান্ত — বিক্রির কথা তুলবে না।');
   return lines.join('\n');
 }
 
@@ -468,7 +449,7 @@ export function scheduleAiReply(convId) {
   // phone-given / returning customers de-prioritised with a long quiet-gap. Each new
   // incoming message reschedules this timer, so 2-3 quick messages get one combined reply.
   const lead = getLeadByConversation(convId);
-  const recent = getMessages(convId, 8);
+  const recent = realHistory(convId, 20);
   const { tier } = classifyConversation(conv, lead, recent);
   const delayMs = delayMsForTier(tier, check.settings);
   const timer = setTimeout(() => {
@@ -481,19 +462,34 @@ export function scheduleAiReply(convId) {
   recordAiStatus(convId, 'waiting');
 }
 
+// History to answer from. A customer message can carry an earlier timestamp than our
+// last reply yet have arrived after the bot had already read the thread. Those are moved
+// to the end so they count as unanswered instead of being silently skipped.
+function historyToAnswer(convId) {
+  const history = realHistory(convId, 40);
+  const latest = history[history.length - 1];
+  const read = answered.get(convId);
+  if (!latest || !latest.from_page || latest.sender_type !== 'bot' || !read) return history;
+  const since = Date.now() - 30 * 60_000;
+  const missed = history.filter((m) => !m.from_page && !read.has(m.mid) && new Date(m.created_time).getTime() > since);
+  if (!missed.length) return history;
+  return [...history.filter((m) => !missed.includes(m)), ...missed];
+}
+
 async function runAiReplyForConversation(convId) {
-  if (inFlight.has(convId)) return;
+  if (inFlight.has(convId)) { rerun.add(convId); return; }
   inFlight.add(convId);
   try {
     const conv = getConversation(convId);
     const check = shouldAiReply(conv);
     if (!check.ok) { recordAiStatus(convId, check.reason); return; }
 
-    const history = getMessages(convId, 30);
+    const history = historyToAnswer(convId);
     if (!history.length) return;
     // Safety guard: never reply if the very latest message is already from the page/shop
-    const latest = history[history.length - 1];
-    if (latest.from_page) { recordAiStatus(convId, 'idle'); return; }
+    if (history[history.length - 1].from_page) { recordAiStatus(convId, 'idle'); return; }
+    const read = new Set(history.map((m) => m.mid));
+    const repliedMeanwhile = () => realHistory(convId, 10).some((m) => m.from_page && !read.has(m.mid));
 
     const chatMessages = history
       .map((m) => {
@@ -513,11 +509,7 @@ async function runAiReplyForConversation(convId) {
     // Complaint from an ordered customer: do NOT let the model argue. Send a fixed
     // handoff line once, then pause AI on this conversation so a human takes over.
     if (tier === 'complaint') {
-      const freshConv = getConversation(convId);
-      if (!shouldAiReply(freshConv).ok) return;
-      const fh = getMessages(convId, 2);
-      if (fh.length && fh[fh.length - 1].from_page) return;
-      await sendReply(freshConv, COMPLAINT_HANDOFF);
+      await sendReply(conv, COMPLAINT_HANDOFF);
       const until = new Date(Date.now() + 30 * 24 * 60 * 60_000).toISOString();
       pauseConversationAiUntil(convId, until);
       recordAiStatus(convId, 'complaint_handoff', { ai_paused_until: until });
@@ -527,26 +519,26 @@ async function runAiReplyForConversation(convId) {
 
     // De-prioritised tier (phone given / returning customer): ignore trivial
     // acknowledgements; only spend a reply on a real question.
-    if (tier === 'low') {
-      const pending = unansweredCustomerTexts(history);
-      if (pending.length && pending.every(isTrivialMessage)) {
-        console.log(`[ai:${convId}] low-tier trivial-only messages -> skipped`);
-        recordAiStatus(convId, 'skipped_trivial');
-        return;
-      }
+    if (tier === 'low' && onlyTrivialPending(history)) {
+      console.log(`[ai:${convId}] low-tier trivial-only messages -> skipped`);
+      recordAiStatus(convId, 'skipped_trivial');
+      return;
     }
 
     const orderCtx = buildOrderContext(conv, lead, history);
     const systemPrompt = buildSystemInstruction(check.systemPrompt, conv, orderCtx);
 
-    const custAll = history.filter((m) => !m.from_page).map((m) => m.text || '').join(' ');
     const guards = {
       priorPageReplies: priorPageReplies(history, 2),
-      twoPcs: TWO_PCS_RE.test(custAll),
       hasPriorPageMsg: history.some((m) => m.from_page),
+      prices: {
+        note: check.systemPrompt,
+        customerText: history.filter((m) => !m.from_page).map((m) => m.text || '').join('\n'),
+        extraPrices: lead && lead.crm_amount != null ? [lead.crm_amount] : [],
+      },
     };
     recordAiStatus(convId, 'generating');
-    const replyText = await generateReplyWithGuards({
+    const { text: replyText, priceUnsure } = await generateReplyWithGuards({
       provider: check.provider,
       apiKey: check.apiKey,
       model: check.model,
@@ -559,16 +551,57 @@ async function runAiReplyForConversation(convId) {
     const freshConv = getConversation(convId);
     const recheck = shouldAiReply(freshConv);
     if (!recheck.ok) { recordAiStatus(convId, recheck.reason); return; }
-    const freshHistory = getMessages(convId, 2);
-    if (freshHistory.length && freshHistory[freshHistory.length - 1].from_page) { recordAiStatus(convId, 'idle'); return; }
+    if (repliedMeanwhile()) { recordAiStatus(convId, 'idle'); return; }
+    // The customer wrote again while we were generating: drop this draft, the next run
+    // answers everything together.
+    if (pendingTimers.has(convId) || rerun.has(convId)) { recordAiStatus(convId, 'waiting'); return; }
 
     await sendReply(freshConv, replyText);
-    recordAiStatus(convId, 'replied');
-    console.log(`[ai:${convId}] replied via ${check.provider}/${check.model} (tier=${tier})`);
+    answered.set(convId, read);
+    errorTries.delete(convId);
+    recordAiStatus(convId, priceUnsure ? 'price_unsure' : 'replied');
+    console.log(`[ai:${convId}] replied via ${check.provider}/${check.model} (tier=${tier}${priceUnsure ? ', price unsure' : ''})`);
   } catch (e) {
+    errorTries.set(convId, (errorTries.get(convId) || 0) + 1);
     recordAiStatus(convId, 'error');
     throw e;
   } finally {
     inFlight.delete(convId);
+    if (rerun.delete(convId) && !pendingTimers.has(convId)) scheduleAiReply(convId);
   }
+}
+
+// ---- Recovery: customers left without an answer ----
+// Timers live in memory and a staff hand-over only ends by the clock, so nothing would
+// otherwise come back to a message that arrived during a restart, a hand-over or an error.
+const MAX_ERROR_TRIES = 3;
+
+export function recoverUnanswered() {
+  const handoverMin = Number(getAiSettingsRaw().handover_minutes || 0);
+  const maxAgeMs = Math.min(23 * 60, handoverMin + 180) * 60_000;
+  const now = Date.now();
+  let count = 0;
+  for (const c of getRecoverableConversations(new Date(now - maxAgeMs).toISOString())) {
+    if (pendingTimers.has(c.id) || inFlight.has(c.id)) continue;
+    if (c.ai_status === 'error') {
+      if ((errorTries.get(c.id) || 0) >= MAX_ERROR_TRIES) continue;
+      if (now - new Date(c.ai_status_at).getTime() < 2 * 60_000) continue;
+    }
+    const history = realHistory(c.id, 40);
+    const latest = history[history.length - 1];
+    if (!latest || latest.from_page || now - new Date(latest.created_time).getTime() > maxAgeMs) continue;
+    if (onlyTrivialPending(history)) { recordAiStatus(c.id, 'skipped_trivial'); continue; }
+    scheduleAiReply(c.id);
+    count++;
+  }
+  if (count) console.log(`[ai] recovery: ${count} unanswered conversation(s) re-queued`);
+  return count;
+}
+
+export function startAiRecovery() {
+  const run = () => {
+    try { recoverUnanswered(); } catch (e) { console.error('[ai] recovery error:', e.message); }
+  };
+  setTimeout(run, 20_000);
+  setInterval(run, 60_000);
 }

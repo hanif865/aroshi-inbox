@@ -145,7 +145,7 @@
         <table class="orders">
           <thead>
             <tr>
-              <th>পেজ</th><th>নাম</th><th>ফোন</th><th>ঠিকানা</th><th>অ্যাড সোর্স</th><th>স্ট্যাটাস</th><th>নোট</th><th>শেষ মেসেজ</th><th></th>
+              <th>পেজ</th><th>নাম</th><th>ফোন</th><th>ঠিকানা</th><th>পিস / সাইজ</th><th>অ্যাড সোর্স</th><th>স্ট্যাটাস</th><th>নোট</th><th>শেষ মেসেজ</th><th></th>
             </tr>
           </thead>
           <tbody id="leadRows"></tbody>
@@ -387,6 +387,10 @@
               <input id="ai-webhook-secret" type="password" placeholder="সেট করা নেই — দিলে নিরাপত্তা বাড়বে" />
               <small class="ai-hint" id="ai-webhook-secret-hint"></small>
             </div>
+            <div class="ref-box" style="margin-top:10px">
+              <div id="whStatus"></div>
+              <button id="whCheckBtn" type="button" class="ghost" style="margin-top:8px">🔍 ওয়েবহুক পরীক্ষা করুন</button>
+            </div>
           </div>
 
           <div class="channel-section">
@@ -466,6 +470,11 @@
               <div class="ai-field">
                 <label>ইউনিট দাম (প্রতি পিস)</label>
                 <input id="crm-unit-price" type="number" min="0" placeholder="350" />
+              </div>
+              <div class="ai-field">
+                <label>একাধিক পিসের মোট দাম</label>
+                <input id="crm-qty-prices" type="text" placeholder="2=600, 3=850" />
+                <small class="ai-hint">পিস=মোট দাম। এখানে না থাকলে ইউনিট দাম × পিস ধরা হবে।</small>
               </div>
             </div>
 

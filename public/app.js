@@ -388,6 +388,7 @@ const AI_STATUS = {
   global_off:        { icon: '🚫', text: 'গ্লোবাল AI অফ', cls: 'off' },
   missing_api_key:   { icon: '⚠️', text: 'AI API key সেট নেই', cls: 'off' },
   ready:             { icon: '🤖', text: 'AI চালু — নতুন মেসেজের অপেক্ষায়', cls: 'ready' },
+  price_unsure:      { icon: '⚠️', text: 'দাম শপ-তথ্যে নেই — স্টাফ দাম জানিয়ে দিন', cls: 'pause' },
   error:             { icon: '❌', text: 'ত্রুটি — উত্তর পাঠানো যায়নি', cls: 'off' },
 };
 
@@ -418,20 +419,23 @@ function fmtLeftBn(iso) {
 function renderAiStatusBar(conv) {
   const bar = $('#chatAiStatus');
   if (!bar) return;
-  let key = conv && conv.ai_status;
-  let info = key && AI_STATUS[key];
-  if (!info) {
-    // No decision recorded yet → derive a baseline so the strip is always informative
-    const paused = !!(conv && conv.ai_paused);
-    const inHandover = !paused && conv && conv.ai_paused_until && new Date(conv.ai_paused_until).getTime() > Date.now();
-    const globalOn = !!(state.aiSettings && state.aiSettings.enabled);
-    const chOn = !!(conv && state.aiChannelMap && state.aiChannelMap[conv.page_id] && state.aiChannelMap[conv.page_id].enabled);
-    key = paused ? 'conv_paused' : inHandover ? 'handover_active' : (globalOn && chOn) ? 'ready' : !globalOn ? 'global_off' : 'channel_off';
-    info = AI_STATUS[key];
-  }
-  if (!info) { bar.className = 'ai-status-bar hidden'; bar.innerHTML = ''; return; }
+  // Switches and pauses as they are right now win over the last recorded decision,
+  // which may predate the AI being turned on or a hand-over ending.
+  const recorded = conv && conv.ai_status;
+  const paused = !!(conv && conv.ai_paused);
+  const pausedUntil = !paused && conv && conv.ai_paused_until && new Date(conv.ai_paused_until).getTime() > Date.now();
+  const globalOn = !!(state.aiSettings && state.aiSettings.enabled);
+  const chOn = !!(conv && state.aiChannelMap && state.aiChannelMap[conv.page_id] && state.aiChannelMap[conv.page_id].enabled);
+  const blockers = ['conv_paused', 'handover_active', 'complaint_handoff', 'channel_off', 'global_off'];
+  let key;
+  if (!globalOn) key = 'global_off';
+  else if (!chOn) key = 'channel_off';
+  else if (paused) key = 'conv_paused';
+  else if (pausedUntil) key = recorded === 'complaint_handoff' ? recorded : 'handover_active';
+  else key = AI_STATUS[recorded] && !blockers.includes(recorded) ? recorded : 'ready';
+  const info = AI_STATUS[key];
 
-  const ago = fmtAgoBn(conv && conv.ai_status_at);
+  const ago = key === recorded ? fmtAgoBn(conv.ai_status_at) : '';
   const left = (key === 'handover_active' || key === 'complaint_handoff')
     ? fmtLeftBn(conv && conv.ai_paused_until) : '';
   let timing = '';
@@ -857,6 +861,7 @@ async function loadAiSettings(fillForm = false) {
     for (const c of (data.channels || [])) state.aiChannelMap[c.channel_id] = c;
     updateMasterAiPill();
     if (fillForm || state.activeTab === 'ai') {
+      loadWebhookStatus();
       populateAiForm();
       renderAiChannelsList();
     }
@@ -896,6 +901,44 @@ function populateAiForm() {
   $('#ai-webhook-secret').placeholder = s.has_webhook_secret ? 'সিক্রেট সেভ আছে — বদলাতে নতুন দিন' : 'সেট করা নেই — দিলে নিরাপত্তা বাড়বে';
   $('#ai-webhook-secret-hint').textContent = s.has_webhook_secret ? `(বর্তমান: ${s.webhook_secret_hint})` : '(ঐচ্ছিক)';
 }
+
+// ---------- webhook health ----------
+function renderWebhookStatus(s) {
+  const box = $('#whStatus');
+  box.innerHTML = '';
+  const line = (text) => box.appendChild(el('div', null, text));
+  line(s.received
+    ? `✅ ওয়েবহুকে ${toBnDigits(s.received)} টি ইভেন্ট এসেছে — শেষটি ${fmtAgoBn(s.last_at)}`
+    : `⚠️ সার্ভার চালুর পর (${fmtAgoBn(s.since)}) ওয়েবহুকে কোনো ইভেন্ট আসেনি`);
+  if (s.rejected) line(`❌ ${toBnDigits(s.rejected)} টি ইভেন্ট বাতিল — App Secret মিলছে না (শেষ: ${fmtAgoBn(s.last_rejected_at)})`);
+  if (s.last_error) line(`❌ শেষ ত্রুটি: ${s.last_error} (${fmtAgoBn(s.last_error_at)})`);
+  const p = s.poller || {};
+  line(!p.enabled ? '⏹ ব্যাকআপ পোলার বন্ধ'
+    : p.last_error ? `❌ ব্যাকআপ পোলার ত্রুটি: ${p.last_error}`
+    : `🔄 ব্যাকআপ পোলার চালু${p.last_at ? ' — শেষ চেক ' + fmtAgoBn(p.last_at) : ''}`);
+  for (const pg of (s.pages || [])) {
+    if (pg.error) line(`❌ ${pg.name}: ${pg.error}`);
+    else if (!pg.apps.length) line(`❌ ${pg.name}: কোনো অ্যাপে সাবস্ক্রাইব করা নেই — তাই ইভেন্ট আসবে না`);
+    else for (const a of pg.apps) {
+      line(a.missing.length
+        ? `⚠️ ${pg.name} → ${a.name}: এই ফিল্ডগুলো বাকি: ${a.missing.join(', ')}`
+        : `✅ ${pg.name} → ${a.name}: সব ফিল্ড সাবস্ক্রাইব করা`);
+    }
+  }
+}
+
+async function loadWebhookStatus(check = false) {
+  try {
+    const res = await api('/api/webhook/status' + (check ? '?check=1' : ''));
+    if (res.ok) renderWebhookStatus(await res.json());
+  } catch {}
+}
+
+$('#whCheckBtn').addEventListener('click', async () => {
+  const btn = $('#whCheckBtn');
+  btn.disabled = true;
+  try { await loadWebhookStatus(true); } finally { btn.disabled = false; }
+});
 
 $('#ai-enabled').addEventListener('change', async () => {
   const checked = $('#ai-enabled').checked;
@@ -974,6 +1017,7 @@ function populateCrmForm() {
   $('#crm-product-code').value = s.product_code || 'beltv1';
   $('#crm-product-name').value = s.product_name || 'Slimming Belt';
   $('#crm-unit-price').value = String(s.unit_price ?? 350);
+  $('#crm-qty-prices').value = s.qty_prices || '';
 
   const scUrl = `${location.origin}/api/webhook/safecommerce`;
   $('#scWebhookUrl').textContent = scUrl;
@@ -1068,6 +1112,7 @@ $('#crmForm').addEventListener('submit', async (e) => {
         product_code: $('#crm-product-code').value.trim(),
         product_name: $('#crm-product-name').value.trim(),
         unit_price: Number($('#crm-unit-price').value),
+        qty_prices: $('#crm-qty-prices').value.trim(),
       }),
     });
     const d = await res.json().catch(() => ({}));
@@ -2701,6 +2746,8 @@ function leadRow(r) {
   const phone = el('input'); phone.value = r.phone || ''; phone.placeholder = '01…';
   const addr = el('textarea'); addr.rows = 2; addr.value = r.address || '';
   const note = el('textarea'); note.rows = 2; note.value = r.note || '';
+  const qty = el('input'); qty.type = 'number'; qty.min = '1'; qty.value = r.qty || 1; qty.title = 'কয় পিস'; qty.style.width = '64px';
+  const size = el('input'); size.value = r.size || ''; size.placeholder = 'সাইজ'; size.style.width = '64px'; size.style.marginTop = '4px';
   const sel = el('select');
   for (const [v, label] of STATUSES) {
     const o = el('option', null, label); o.value = v;
@@ -2711,6 +2758,7 @@ function leadRow(r) {
   const tdName = el('td'); tdName.appendChild(name);
   const tdPhone = el('td'); tdPhone.appendChild(phone);
   const tdAddr = el('td'); tdAddr.appendChild(addr);
+  const tdQty = el('td'); tdQty.append(qty, size);
   const tdAd = el('td');
   if (r.ad_title || r.ad_id) {
     tdAd.appendChild(el('span', 'pill ad', '📢 ' + (r.ad_title || ('Ad #' + r.ad_id))));
@@ -2732,6 +2780,8 @@ function leadRow(r) {
           customer_name: name.value,
           phone: phone.value,
           address: addr.value,
+          qty: Math.max(1, Math.floor(Number(qty.value)) || 1),
+          size: size.value.trim(),
           note: note.value,
           status: sel.value,
         }),
@@ -2771,7 +2821,7 @@ function leadRow(r) {
   crmWrap.appendChild(crmBtn);
   tdSave.appendChild(crmWrap);
 
-  tr.append(tdPage, tdName, tdPhone, tdAddr, tdAd, tdStatus, tdNote, tdLast, tdSave);
+  tr.append(tdPage, tdName, tdPhone, tdAddr, tdQty, tdAd, tdStatus, tdNote, tdLast, tdSave);
   return tr;
 }
 

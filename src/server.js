@@ -44,14 +44,15 @@ import {
   listChannelAiConfigs,
   saveChannelAiConfig,
 } from './db.js';
-import { sendTextMessage, sendMediaMessage, fetchConversationMessages, fetchMedia, fetchAllConversations, fetchAllConversationMessages } from './graph.js';
+import { sendTextMessage, sendMediaMessage, fetchConversationMessages, fetchMedia, fetchSubscribedApps, fetchAllConversations, fetchAllConversationMessages } from './graph.js';
 import { syncLeadToCrm, maybeAutoSyncLead, handleSafeCommerceEvent } from './crm.js';
 import { startNudger } from './nudger.js';
-import { storeMessages, startPoller, syncOneConversation } from './poller.js';
+import { getPollStatus, storeMessages, startPoller, syncOneConversation } from './poller.js';
 import {
   cancelAllPendingAi,
   cancelPendingAi,
   markHumanReplied,
+  startAiRecovery,
   testAiReply,
 } from './ai.js';
 import {
@@ -353,6 +354,7 @@ async function handleMessengerEvent(page, pageId, ev) {
   if (!psid) return;
   if (!page || !page.token) {
     // Page not configured in this app (or no token) — backup poller will catch it if added.
+    noteWebhookError(`পেজ ${pageId} এই অ্যাপে যোগ করা নেই`);
     console.warn(`[webhook] event for unconfigured page ${pageId} — skipped`);
     return;
   }
@@ -384,6 +386,40 @@ async function handleMessengerEvent(page, pageId, ev) {
   }
 }
 
+// What the webhook has actually received since the server started (shown in the AI tab).
+const webhookStats = {
+  since: new Date().toISOString(),
+  received: 0, last_at: null,
+  rejected: 0, last_rejected_at: null,
+  last_error: '', last_error_at: null,
+};
+function noteWebhookError(message) {
+  webhookStats.last_error = message;
+  webhookStats.last_error_at = new Date().toISOString();
+}
+
+app.get('/api/webhook/status', needAuth, async (req, res) => {
+  const out = { ...webhookStats, has_app_secret: !!getWebhookConfig().appSecret, poller: getPollStatus() };
+  if (req.query.check) {
+    const wanted = ['messages', 'messaging_postbacks', 'message_echoes', 'messaging_referrals'];
+    out.pages = await Promise.all(listPagesPublic(true).map(async (p) => {
+      try {
+        const apps = await fetchSubscribedApps(getPageById(p.id));
+        return {
+          name: p.name,
+          apps: apps.map((a) => ({
+            name: a.name || a.id || '',
+            missing: wanted.filter((f) => !(a.subscribed_fields || []).includes(f)),
+          })),
+        };
+      } catch (e) {
+        return { name: p.name, error: e.message };
+      }
+    }));
+  }
+  res.json(out);
+});
+
 async function processMessengerWebhook(body) {
   for (const entry of body.entry || []) {
     const pageId = String(entry.id || '');
@@ -391,7 +427,7 @@ async function processMessengerWebhook(body) {
     const events = [...(entry.messaging || []), ...(entry.standby || [])];
     for (const ev of events) {
       try { await handleMessengerEvent(page, pageId, ev); }
-      catch (e) { console.error(`[webhook] ${pageId}: ${e.message}`); }
+      catch (e) { noteWebhookError(e.message); console.error(`[webhook] ${pageId}: ${e.message}`); }
     }
   }
 }
@@ -399,12 +435,25 @@ async function processMessengerWebhook(body) {
 app.post('/api/webhook/messenger', (req, res) => {
   const { appSecret } = getWebhookConfig();
   if (appSecret && !validWebhookSignature(req, appSecret)) {
+    webhookStats.rejected++;
+    // At most one line a minute, so junk traffic cannot flood the log.
+    if (Date.now() - new Date(webhookStats.last_rejected_at || 0).getTime() > 60_000) {
+      console.warn('[webhook] rejected (401): signature does not match the saved App Secret');
+    }
+    webhookStats.last_rejected_at = new Date().toISOString();
     return res.sendStatus(401);
   }
   const body = req.body || {};
   if (body.object !== 'page') return res.sendStatus(404);
   // Meta requires a fast 200; process after acking.
   res.sendStatus(200);
+  webhookStats.received++;
+  webhookStats.last_at = new Date().toISOString();
+  console.log('[webhook] received:', (body.entry || []).map((en) => {
+    const kinds = [...(en.messaging || []), ...(en.standby || [])].map((ev) =>
+      ev.message ? (ev.message.is_echo ? 'echo' : 'message') : ev.postback ? 'postback' : ev.referral ? 'referral' : 'other');
+    return `page ${en.id} [${kinds.join(', ')}]`;
+  }).join('; '));
   processMessengerWebhook(body).catch((e) => console.error('[webhook] error:', e.message));
 });
 
@@ -747,4 +796,5 @@ app.listen(PORT, () => {
   startPoller();
   startWhatsApp();
   startNudger();
+  startAiRecovery();
 });

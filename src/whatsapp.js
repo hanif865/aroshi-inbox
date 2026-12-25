@@ -28,6 +28,7 @@ import { extractPhone } from './poller.js';
 import { broadcast } from './events.js';
 import { markHumanReplied, registerAiWaSender, scheduleAiReply } from './ai.js';
 import { maybeAutoSyncLead } from './crm.js';
+import { matchOwnSend } from './ownSends.js';
 
 const DB_PATH = process.env.DB_PATH || './data/inbox.db';
 const DATA_DIR = path.dirname(path.resolve(DB_PATH));
@@ -301,11 +302,14 @@ async function handleIncomingWaMessage(accountId, sock, m, { isLive = true } = {
       if (adInfo) setConversationAdInfo(convId, adInfo);
     }
 
+    const ownType = fromPage ? matchOwnSend(convId, text) : null;
+    const senderType = fromPage ? (ownType || 'admin') : 'customer';
     const inserted = insertMessageIfNew({
       mid,
       conversation_id: convId,
       page_id: accountId,
       from_page: fromPage,
+      sender_type: senderType,
       text,
       attachments: attachments ? JSON.stringify(attachments) : null,
       created_time: createdTime,
@@ -325,6 +329,7 @@ async function handleIncomingWaMessage(accountId, sock, m, { isLive = true } = {
             conversation_id: convId,
             page_id: accountId,
             from_page: fromPage,
+            sender_type: senderType,
             text,
             attachments,
             created_time: createdTime,
@@ -333,8 +338,8 @@ async function handleIncomingWaMessage(accountId, sock, m, { isLive = true } = {
         });
         if (!fromPage) {
           scheduleAiReply(convId);
-        } else {
-          // Reply was sent directly from the owner's phone (not AI echo, since AI already inserted its mid)
+        } else if (!ownType) {
+          // Reply was sent directly from the owner's phone (not an echo of the bot's own send)
           markHumanReplied(convId);
         }
       }

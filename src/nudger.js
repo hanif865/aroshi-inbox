@@ -11,6 +11,7 @@ import {
 } from './db.js';
 import { sendTextMessage } from './graph.js';
 import { broadcast } from './events.js';
+import { registerOwnSend } from './ownSends.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -43,9 +44,11 @@ async function runNudgeCycle(s) {
     const greet = buildGreet(c.customer_name, s.honorific);
     const text = pickTemplate(s.templates).split('{g}').join(greet);
     try {
-      await sendTextMessage(page, c.customer_id, text);
+      registerOwnSend(c.id, text, 'nudge');
+      const result = await sendTextMessage(page, c.customer_id, text);
       const created_time = new Date().toISOString();
-      const mid = 'nudge_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+      // Facebook's own id, so the echo / next poll is recognised as this same message.
+      const mid = (result && result.message_id) || 'nudge_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
       const msg = { mid, conversation_id: c.id, page_id: c.page_id, from_page: 1, sender_type: 'nudge', text, attachments: null, created_time };
       insertMessageIfNew(msg);
       touchConversationOnSend(c.id, text, created_time);
