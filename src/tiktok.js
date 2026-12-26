@@ -5,14 +5,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  getConversation, getTiktokAccount, getTiktokApp, incrementLocalUnread, insertMessageIfNew, saveTiktokAccount,
-  setLeadPhoneIfEmpty, upsertConversation, upsertLead,
+  getMessage, getTiktokAccount, getTiktokApp, incrementLocalUnread, insertMessageIfNew, saveTiktokAccount,
+  setLeadPhoneIfEmpty, setMessageContent, upsertConversation, upsertLead,
 } from './db.js';
 import { markHumanReplied, scheduleAiReply } from './ai.js';
 import { maybeAutoSyncLead } from './crm.js';
 import { broadcast } from './events.js';
 import { UPLOAD_DIR, registerChannel } from './outbound.js';
-import { matchOwnSend } from './ownSends.js';
+import { isOwnMid, matchOwnSend, registerOwnMid, registerOwnSend } from './ownSends.js';
 import { sameSecret } from './security.js';
 import { extractPhone } from './signals.js';
 
@@ -51,10 +51,11 @@ export async function connectAccount(code, base) {
   });
   if (!d.open_id || !d.access_token) throw new Error('TikTok অ্যাকাউন্টের অনুমতি পাওয়া যায়নি');
   const who = await call(`/business/get/?${new URLSearchParams({ business_id: d.open_id, fields: '["username","display_name"]' })}`, { token: d.access_token, method: 'GET' }).catch(() => ({}));
-  saveTiktokAccount({ id: d.open_id, name: who.display_name || who.username || 'TikTok', username: who.username || '', ...tokensOf(d) });
+  saveTiktokAccount({ id: d.open_id, name: who.display_name || who.username || 'TikTok', username: who.username || '', problem: 'webhook', ...tokensOf(d) });
   await call('/business/webhook/update/', {
     body: { app_id, secret: app_secret, event_type: 'DIRECT_MESSAGE', callback_url: base + '/api/webhook/tiktok' },
   });
+  saveTiktokAccount({ id: d.open_id, problem: '' });
 }
 
 // One renewal at a time per account: a refresh token works once.
@@ -64,7 +65,10 @@ function renew(account) {
     const { app_id, app_secret } = getTiktokApp();
     renewing.set(account.id, call('/tt_user/oauth2/refresh_token/', {
       body: { client_id: app_id, client_secret: app_secret, grant_type: 'refresh_token', refresh_token: account.refresh_token },
-    }).then((d) => saveTiktokAccount({ id: account.id, ...tokensOf(d) })).finally(() => renewing.delete(account.id)));
+    }).then((d) => saveTiktokAccount({ id: account.id, ...tokensOf(d) }), (e) => {
+      if (e.code) saveTiktokAccount({ id: account.id, problem: 'login' }); // refused by TikTok, not a network hiccup
+      throw e;
+    }).finally(() => renewing.delete(account.id)));
   }
   return renewing.get(account.id);
 }
@@ -76,7 +80,8 @@ async function asAccount(accountId, run) {
   if (new Date(account.expires_at).getTime() - Date.now() < 5 * 60_000) account = await renew(account);
   try { return await run(account.access_token); } catch (e) {
     if (!TOKEN_ERRORS.includes(e.code)) throw e;
-    return run((await renew(account)).access_token);
+    const now = getTiktokAccount(accountId); // another send may have renewed it meanwhile
+    return run((now.access_token !== account.access_token ? now : await renew(now)).access_token);
   }
 }
 
@@ -90,6 +95,8 @@ export const sendTiktokText = (accountId, conversation, text) => send(accountId,
 export async function sendTiktokMedia(accountId, conversation, { buffer, filename, mimeType, caption }) {
   if (!['image/jpeg', 'image/png'].includes(mimeType)) throw new Error('TikTok-এ শুধু JPG বা PNG ছবি পাঠানো যায়');
   if (buffer.length > MAX_PICTURE) throw new Error('TikTok-এ ছবি ৩ MB-র বেশি হলে যায় না');
+  const convId = `tt_${accountId}_${conversation}`;
+  registerOwnSend(convId, '', 'bot');
   const { media_id } = await asAccount(accountId, (token) => {
     const form = new FormData();
     form.append('business_id', accountId);
@@ -98,7 +105,7 @@ export async function sendTiktokMedia(accountId, conversation, { buffer, filenam
     return call('/business/message/media/upload/', { token, form });
   });
   const result = await send(accountId, conversation, { message_type: 'IMAGE', image: { media_id } });
-  if (caption) await sendTiktokText(accountId, conversation, caption); // a picture has no caption of its own
+  if (caption) registerOwnMid((await sendTiktokText(accountId, conversation, caption)).message_id); // a picture has no caption of its own
   return { ...result, attType: 'image' };
 }
 registerChannel('tiktok', { text: sendTiktokText, media: sendTiktokMedia });
@@ -120,8 +127,14 @@ async function keepPicture(accountId, m) {
   if (!/^https:\/\//.test(download_url || '')) throw new Error('no download address');
   const res = await fetch(download_url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
   const type = String(res.headers.get('content-type')).split(';')[0];
-  if (!res.ok || !EXT[type] || Number(res.headers.get('content-length')) > MAX_DOWNLOAD) throw new Error(`download failed (${res.status} ${type})`);
-  const buffer = Buffer.from(await res.arrayBuffer());
+  if (!res.ok || !EXT[type]) throw new Error(`download failed (${res.status} ${type})`);
+  const parts = []; let size = 0;
+  for await (const part of res.body) {
+    size += part.length;
+    if (size > MAX_DOWNLOAD) throw new Error('picture too large');
+    parts.push(part);
+  }
+  const buffer = Buffer.concat(parts);
   const name = `tt_${crypto.randomUUID()}${EXT[type]}`;
   fs.writeFileSync(path.join(UPLOAD_DIR, name), buffer);
   const url = '/api/uploads/' + name;
@@ -137,32 +150,42 @@ export async function handleTiktokEvent(body) {
 
   const convId = `tt_${accountId}_${m.conversation_id}`;
   const mid = 'tt_' + m.message_id;
+  const hasPicture = !!(m.image && m.image.media_id);
   let text = (m.text && m.text.body) || '';
-  let attachments = null;
-  if (m.image && m.image.media_id) {
-    try { attachments = [await keepPicture(accountId, m)]; } catch (e) {
-      console.warn(`[tiktok] picture ${mid}: ${e.message}`);
-      text ||= '[ছবি, নামানো যায়নি]';
-    }
-  } else if (!text) text = m.share_post && m.share_post.embed_url ? '[ভিডিও শেয়ার] ' + m.share_post.embed_url : '[এই ধরনের মেসেজ TikTok অ্যাপে দেখুন]';
+  // Our own message coming back. The sender stores it with its buttons and pictures as soon
+  // as TikTok answers; only if that never happens is this copy kept.
+  const own = echo ? matchOwnSend(convId, hasPicture ? '' : text) : null;
+  if (own) {
+    await new Promise((r) => setTimeout(r, ECHO_WAIT_MS));
+    if (isOwnMid(mid) || getMessage(mid)) return;
+  }
+  if (hasPicture) text ||= NO_PICTURE; // until it is here
+  else if (!text) text = m.share_post && m.share_post.embed_url ? '[ভিডিও শেয়ার] ' + m.share_post.embed_url : '[এই ধরনের মেসেজ TikTok অ্যাপে দেখুন]';
 
   const created_time = new Date(Number(m.timestamp) || Date.now()).toISOString();
-  const own = echo ? matchOwnSend(convId, text) : null;
   const message = {
     mid, conversation_id: convId, page_id: accountId, from_page: echo ? 1 : 0,
-    sender_type: echo ? own || 'admin' : 'customer', text, attachments, created_time,
+    sender_type: echo ? own || 'admin' : 'customer', text, attachments: null, created_time,
   };
   const who = { page_id: accountId, channel: 'tiktok', customer_id: String(m.conversation_id), customer_name: String((echo ? m.to : m.from) || 'Unknown') };
-  upsertConversation({ id: convId, ...who, last_message_at: created_time, last_message_text: text || '[ছবি]', last_from_page: message.from_page, unread: 0 });
+  upsertConversation({ id: convId, ...who, last_message_at: created_time, last_message_text: hasPicture ? '[ছবি]' : text, last_from_page: message.from_page, unread: 0 });
   upsertLead({ conversation_id: convId, ...who });
-  if (!insertMessageIfNew({ ...message, attachments: attachments && JSON.stringify(attachments) })) return;
+  if (!insertMessageIfNew(message)) return; // stored before the picture is fetched: a restart cannot lose it
 
   if (!echo) {
     incrementLocalUnread(convId, 1);
     const phone = extractPhone(text);
     if (phone) { setLeadPhoneIfEmpty(convId, phone); maybeAutoSyncLead(convId); }
+  } else if (!own) markHumanReplied(convId); // answered from the TikTok app itself
+  if (hasPicture) {
+    try {
+      message.attachments = [await keepPicture(accountId, m)];
+      if (message.text === NO_PICTURE) message.text = '';
+      setMessageContent(mid, { text: message.text, attachments: message.attachments, sender_type: message.sender_type });
+    } catch (e) { console.warn(`[tiktok] picture ${mid}: ${e.message}`); }
   }
   broadcast('message', { conversation_id: convId, page_id: accountId, channel: 'tiktok', messages: [message], incoming_count: echo ? 0 : 1 });
   if (!echo) scheduleAiReply(convId);
-  else if (!own && getConversation(convId)) markHumanReplied(convId); // answered from the TikTok app itself
 }
+const NO_PICTURE = '[ছবি, নামানো যায়নি]';
+const ECHO_WAIT_MS = Number(process.env.TIKTOK_ECHO_WAIT_MS ?? 5000);

@@ -475,7 +475,10 @@ export async function draftReply(conv, ai, products) {
   if (products.length) {
     const plan = await askAgent({ conv, ai, lead, history, products, shop: shopForPage(conv.page_id), confirmed: getLastConfirmedOrder(conv.id) });
     if (!plan) throw new Error('ভালো উত্তর বানানো গেল না, আবার চেষ্টা করুন।');
-    return addressed(conv, plan);
+    const shop = shopForPage(conv.page_id);
+    const text = [addressed(conv, plan), plan.effect === 'summary' && summaryText(plan.order, shop)].filter(Boolean).join('\n\n');
+    if (!text) throw new Error('ক্রেতা অর্ডারটা কনফার্ম করেছেন, লেখার কিছু বাকি নেই। বট চালু করলে বা ফর্ম পাঠালে অর্ডার উঠে যাবে।');
+    return text;
   }
   return classicReply({ conv, ai, lead, history }).then((r) => r.text);
 }
@@ -790,6 +793,13 @@ export function recoverUnanswered() {
   }
   if (count) console.log(`[ai] recovery: ${count} unanswered conversation(s) re-queued`);
   return count;
+}
+
+// Before the server stops: nothing new starts, what is being sent may finish.
+export function pauseForShutdown() {
+  for (const t of pendingTimers.values()) clearTimeout(t);
+  pendingTimers.clear();
+  return () => inFlight.size > 0;
 }
 
 export function startAiRecovery() {

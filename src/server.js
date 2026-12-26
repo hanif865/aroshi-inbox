@@ -89,6 +89,7 @@ import {
   markHumanReplied,
   startAiRecovery,
   testAiReply,
+  pauseForShutdown,
 } from './ai.js';
 import {
   listWaAccountsWithStatus,
@@ -1153,12 +1154,20 @@ export const server = app.listen(PORT, () => {
 
 // `docker compose up` stops the old container with SIGTERM: finish writing, then go.
 // Answers still waiting are picked up again after the restart (see recoverUnanswered).
+let stopping = 0;
 for (const signal of ['SIGTERM', 'SIGINT']) {
-  process.once(signal, () => {
+  process.on(signal, () => {
+    if (stopping) return;
+    stopping = Date.now();
     console.log(`[${signal}] shutting down`);
-    const done = () => { closeDatabase(); process.exit(0); };
-    server.close(done);
-    server.closeIdleConnections();
-    setTimeout(done, 4000).unref(); // open live-update streams never end by themselves
+    server.close();
+    server.closeIdleConnections(); // live-update streams never end by themselves, they go with the process
+    const replying = pauseForShutdown();
+    setInterval(() => {
+      const waited = Date.now() - stopping;
+      if (waited < 1000 || (replying() && waited < 8000)) return; // Docker allows ten seconds
+      closeDatabase();
+      process.exit(0);
+    }, 100);
   });
 }

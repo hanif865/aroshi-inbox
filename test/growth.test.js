@@ -49,7 +49,12 @@ test('an unfinished order is followed up once, with the order and its form', asy
   chat('half', 60); draft('half');
   chat('talk', 60);
   const settings = { min_minutes: 30, max_hours: 6, batch_limit: 10, templates: 'হ্যালো {g}' };
-  await runNudgeCycle(settings);
+  await runNudgeCycle(settings, { hour: 3 });
+  assert.equal(sent.length, 0, 'nobody is woken at night');
+  chat('done', 60); db.setConversationFolder('done', 'done');
+  chat('test', 60); db.setConversationTest('test', true);
+  await runNudgeCycle(settings, { hour: 15 });
+  assert.equal(sent.length, 2);
   const texts = sent.map((m) => m.text || m.attachment.payload.text);
   const reminder = sent.find((m) => m.attachment);
   assert.match(reminder.attachment.payload.text, /^Rina, .*বেল্ট.*৭৬০৳/s);
@@ -57,7 +62,7 @@ test('an unfinished order is followed up once, with the order and its form', asy
   assert.ok(texts.includes('হ্যালো Rina'));
   assert.equal(db.getMessages('half', 5).at(-1).sender_type, 'nudge');
   sent.length = 0;
-  await runNudgeCycle(settings);
+  await runNudgeCycle(settings, { hour: 15 });
   assert.equal(sent.length, 0);
 });
 
@@ -70,8 +75,8 @@ test('the report counts customers, replies, orders and where orders stop', async
   noteForTeam(db.getConversation('asked'), '❓ এজেন্ট উত্তর জানে না: কাপড় ধোয়ার নিয়ম');
   chat('ancient', 60 * 24 * 40);
   const r = await report(7);
-  assert.deepEqual([r.customers, r.orders, r.sales, r.average], [4, 1, 760, 760], 'practice and old chats are left out');
-  assert.equal(r.replies.bot, 4);
+  assert.deepEqual([r.customers, r.orders, r.sales, r.average], [5, 1, 760, 760], 'practice and old chats are left out');
+  assert.equal(r.replies.bot, 5);
   assert.equal(r.daily.length, 7);
   assert.equal(r.daily.at(-1).orders + r.daily.at(-2).orders, 1);
   assert.deepEqual(r.products, [{ name: 'বেল্ট', pieces: 2, orders: 1 }]);

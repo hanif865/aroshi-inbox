@@ -96,6 +96,14 @@ test('editing a product changes only the counts that were typed', () => {
   assert.deepEqual(db.saveProduct({ ...rest, stock_changes: { '|লাল': '' } }).stock, { '|সাদা': 9 }, 'emptied means not counted');
 });
 
+test('a stock count that is not a number is refused, not forgotten', () => {
+  const p = db.saveProduct({ name: 'ওড়না', price: 200, stock: { '|': 5 } });
+  const { stock, ...rest } = p;
+  assert.throws(() => db.saveProduct({ ...rest, stock_changes: { '|': '5টা' } }), /সংখ্যা/);
+  assert.deepEqual(db.getProduct(p.id).stock, { '|': 5 });
+  assert.deepEqual(db.saveProduct({ ...rest, stock_changes: { '|': '৭' } }).stock, { '|': 7 });
+});
+
 test('"২টা" is a quantity, never the second colour on a list', () => {
   const offer = (payloads) => ({ from_page: 1, mid: 'o', text: 'x', attachments: [{ type: 'options', options: ['লাল', 'কালো'], payloads }] });
   const taps = (payloads, text) => readTaps([offer(payloads), { from_page: 0, mid: 'c', text }], { numbered: true }).taps;

@@ -1441,6 +1441,7 @@ async function loadTiktok() {
     const card = el('div', 'wa-card');
     card.appendChild(el('div', 'wa-card-title', a.name));
     card.appendChild(el('div', 'wa-card-phone', a.username ? '@' + a.username : ''));
+    if (a.problem) card.appendChild(el('div', 'wa-card-err', a.problem === 'login' ? 'TikTok-এর অনুমতি শেষ হয়ে গেছে। উপরের বাটনে আবার যুক্ত করুন।' : 'মেসেজ আসার সংযোগ বসেনি। অ্যাপের অনুমতি দেখে উপরের বাটনে আবার যুক্ত করুন।'));
     const del = el('button', 'ghost danger', 'সরিয়ে দিন');
     del.type = 'button';
     del.addEventListener('click', async () => {

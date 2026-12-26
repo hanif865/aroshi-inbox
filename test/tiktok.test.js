@@ -7,10 +7,10 @@ import os from 'node:os';
 import path from 'node:path';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aroshi-tt-'));
-Object.assign(process.env, { DB_PATH: path.join(dir, 'inbox.db'), PORT: '0', POLLER_ENABLED: 'false', TYPING_MS_PER_CHAR: '0', ADMIN_PASSWORD: 'x' });
+Object.assign(process.env, { DB_PATH: path.join(dir, 'inbox.db'), PORT: '0', POLLER_ENABLED: 'false', TYPING_MS_PER_CHAR: '0', TIKTOK_ECHO_WAIT_MS: '300', ADMIN_PASSWORD: 'x' });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const realFetch = globalThis.fetch;
-const calls = []; let n = 0; let expiredToken = '';
+const calls = []; let n = 0; let expiredToken = ''; let echoFirst = false; let refreshes = 0; let webhookFails = false; const refusals = [];
 const ok = (data) => new Response(JSON.stringify({ code: 0, message: 'OK', data }));
 globalThis.fetch = async (url, opt = {}) => {
   const u = String(url);
@@ -19,13 +19,25 @@ globalThis.fetch = async (url, opt = {}) => {
   const call = { path: u.replace('https://business-api.tiktok.com/open_api/v1.3', ''), token: (opt.headers || {})['Access-Token'], body: opt.body instanceof FormData ? 'form' : opt.body && JSON.parse(opt.body) };
   calls.push(call);
   if (call.path === '/tt_user/oauth2/token/') return ok({ open_id: 'biz1', access_token: 'at1', refresh_token: 'rt1', expires_in: 86400, refresh_token_expires_in: 9e6 });
-  if (call.path === '/tt_user/oauth2/refresh_token/') return ok({ open_id: 'biz1', access_token: 'at2', refresh_token: 'rt2', expires_in: 86400, refresh_token_expires_in: 9e6 });
+  if (call.path === '/business/webhook/update/' && webhookFails) return new Response(JSON.stringify({ code: 40001, message: 'no permission' }));
+  if (call.path === '/tt_user/oauth2/refresh_token/') {
+    refreshes++;
+    if (call.body.refresh_token === 'rt1' && refreshes > 1) return new Response(JSON.stringify({ code: 40002, message: 'refresh token used' }));
+    return ok({ open_id: 'biz1', access_token: 'at2', refresh_token: 'rt2', expires_in: 86400, refresh_token_expires_in: 9e6 });
+  }
   if (call.path.startsWith('/business/get/')) return ok({ username: 'sunnah.shop', display_name: 'Sunnah Shop' });
   if (call.path === '/business/message/media/download/') return ok({ download_url: 'https://p16.tiktokcdn.com/x' });
   if (call.path === '/business/message/media/upload/') return ok({ media_id: 'media1' });
   if (call.path === '/business/message/send/') {
+    if (call.token === expiredToken) await sleep(refusals.shift() || 0);
     if (call.token === expiredToken) return new Response(JSON.stringify({ code: 40105, message: 'Access token is incorrect or has been revoked' }));
-    return ok({ message: { message_id: 'out' + ++n } });
+    const id = 'out' + ++n;
+    if (echoFirst) { // TikTok's copy arrives before its answer to us
+      const b = call.body;
+      await hook({ event: 'im_send_msg', content: { type: b.message_type.toLowerCase(), message_id: id, timestamp: Date.now(), conversation_id: 'conv1', text: b.text, image: b.image, from_user: { id: 'biz1' }, to_user: { id: 'cust1' } } });
+      await sleep(60);
+    }
+    return ok({ message: { message_id: id } });
   }
   return ok({});
 };
@@ -134,4 +146,38 @@ test('staff can answer with text and pictures, and an expired token renews itsel
   assert.equal(res.status, 200);
   assert.deepEqual([outgoing().at(-1).message_type, outgoing().at(-1).image], ['IMAGE', { media_id: 'media1' }]);
   assert.ok(db.getConversation('tt_biz1_conv1').ai_paused_until, 'and the bot steps back');
+});
+
+test('two sends that find the token revoked at the same time renew it once', async () => {
+  db.saveTiktokAccount({ id: 'biz1', access_token: 'at1', refresh_token: 'rt1' });
+  refreshes = 0; expiredToken = 'at1'; refusals.push(0, 150); // the second is refused after the first has renewed
+  const { sendTiktokText } = await import('../src/tiktok.js');
+  const slow = sendTiktokText('biz1', 'conv1', 'one');
+  const [a, b] = await Promise.all([slow, sleep(0).then(() => sendTiktokText('biz1', 'conv1', 'two'))]);
+  assert.ok(a.message_id && b.message_id);
+  assert.equal(refreshes, 1);
+  assert.equal(db.getTiktokAccount('biz1').access_token, 'at2');
+});
+
+test('our own copies arriving first are not staff replies and keep their choices', async () => {
+  db.pauseConversationAiUntil('tt_biz1_conv1', null);
+  echoFirst = true;
+  const { sendProductCards } = await import('../src/outbound.js');
+  const before = db.getMessages('tt_biz1_conv1', 100).length;
+  await sendProductCards(db.getConversation('tt_biz1_conv1'), [db.getProduct(abaya.id)]);
+  await sleep(500);
+  echoFirst = false;
+  const added = db.getMessages('tt_biz1_conv1', 100).slice(before);
+  assert.equal(added.length, 2, 'the picture with its caption, and the list');
+  assert.deepEqual(added.find((m) => (m.attachments || [])[0]?.payloads)?.attachments[0].payloads, ['AI_WANT:' + abaya.id]);
+  assert.ok(added.every((m) => m.sender_type === 'bot'));
+  assert.ok(!db.getConversation('tt_biz1_conv1').ai_paused_until);
+});
+
+test('an account whose messages cannot arrive is shown as needing attention', async () => {
+  webhookFails = true;
+  const to = new URL((await app('/api/tiktok/connect')).headers.get('location'));
+  assert.equal((await app('/api/tiktok/callback?code=abc&state=' + to.searchParams.get('state'))).status, 502);
+  webhookFails = false;
+  assert.equal((await (await app('/api/tiktok')).json()).accounts[0].problem, 'webhook');
 });

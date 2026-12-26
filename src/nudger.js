@@ -8,6 +8,7 @@ import {
   getPageById,
   getConversation,
   getOpenOrder,
+  productsForPage,
   shopForPage,
   insertMessageIfNew,
   touchConversationOnSend,
@@ -15,7 +16,7 @@ import {
 import { sendTextMessage } from './graph.js';
 import { broadcast } from './events.js';
 import { registerOwnSend } from './ownSends.js';
-import { deliveryCharge, itemsText, money, orderTotals } from './catalog.js';
+import { deliveryCharge, itemsText, mergeOrder, money, orderTotals } from './catalog.js';
 import { sendForm } from './outbound.js';
 import { firstName } from './persona.js';
 
@@ -37,6 +38,14 @@ function pickTemplate(templatesText) {
   return list[Math.floor(Math.random() * list.length)];
 }
 
+// The unfinished order at today's price and stock, or null when that is no longer possible.
+function currentOrder(c) {
+  const draft = getOpenOrder(c.id);
+  if (!draft || !draft.items.length) return null;
+  const { order, problems, details } = mergeOrder(draft, { items: [] }, { products: productsForPage(c.page_id) });
+  return problems.length || details.length || !order.items.length ? null : order;
+}
+
 // Half an order is worth more than a general hello: say what is in it and give the form.
 async function remindOrder(c, order, shop) {
   const { total } = orderTotals(order, shop);
@@ -46,7 +55,10 @@ async function remindOrder(c, order, shop) {
   await sendForm({ ...getConversation(c.id), sent_by: 'nudge' }, text, order);
 }
 
-export async function runNudgeCycle(s) {
+const hourInDhaka = () => Number(new Date().toLocaleString('en-GB', { timeZone: 'Asia/Dhaka', hour: '2-digit', hour12: false }));
+
+export async function runNudgeCycle(s, { hour = hourInDhaka() } = {}) {
+  if (hour >= 23 || hour < 8) return 0; // nobody is woken at night
   const now = Date.now();
   const minIso = new Date(now - Number(s.min_minutes || 12) * 60000).toISOString();
   const maxIso = new Date(now - Number(s.max_hours || 6) * 3600000).toISOString();
@@ -55,15 +67,19 @@ export async function runNudgeCycle(s) {
 
   let sent = 0;
   for (const c of candidates) {
+    // The batch takes a while: skip whoever wrote or was answered since it was read.
+    const fresh = getConversation(c.id);
+    if (!fresh || !fresh.last_from_page || fresh.last_message_at !== c.last_message_at) continue;
+    markNudged(c.id); // before sending, so a crash or an error can never make it two
     const page = getPageById(c.page_id);
-    if (!page || !page.token) { markNudged(c.id); continue; }
-    const order = getOpenOrder(c.id);
+    if (!page || !page.token) continue;
+    const order = currentOrder(c);
     const text = nudgeText(pickTemplate(s.templates), c.customer_name);
     try {
-      if (order && order.items.length) {
+      if (order) {
         await remindOrder(c, order, shopForPage(c.page_id));
         sent++;
-        continue; // `finally` still marks it
+        continue;
       }
       registerOwnSend(c.id, text, 'nudge');
       const result = await sendTextMessage(page, c.customer_id, text);
@@ -77,9 +93,6 @@ export async function runNudgeCycle(s) {
       sent++;
     } catch (e) {
       console.error(`[nudge] send failed for ${c.id}:`, e.message);
-    } finally {
-      // Mark regardless so a customer is nudged at most once (matches the n8n flow).
-      markNudged(c.id);
     }
     await sleep(400); // gentle pacing to avoid Graph API bursts
   }

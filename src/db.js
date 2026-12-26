@@ -89,6 +89,7 @@ CREATE TABLE IF NOT EXISTS tiktok_accounts (
   access_token  TEXT,
   refresh_token TEXT,
   expires_at    TEXT,
+  problem       TEXT DEFAULT '', -- 'webhook' messages cannot arrive | 'login' has to be connected again
   created_at    TEXT,
   updated_at    TEXT
 );
@@ -870,15 +871,15 @@ export function saveTiktokApp({ app_id, app_secret }) {
     ON CONFLICT(id) DO UPDATE SET app_id = excluded.app_id, app_secret = CASE WHEN excluded.app_secret = '' THEN app_secret ELSE excluded.app_secret END`)
     .run({ app_id: String(app_id || '').trim(), app_secret: String(app_secret || '').trim() });
 }
-export const listTiktokAccounts = () => db.prepare(`SELECT id, name, username, updated_at FROM tiktok_accounts ORDER BY created_at`).all();
+export const listTiktokAccounts = () => db.prepare(`SELECT id, name, username, problem, updated_at FROM tiktok_accounts ORDER BY created_at`).all();
 export const getTiktokAccount = (id) => db.prepare(`SELECT * FROM tiktok_accounts WHERE id = ?`).get(String(id));
 export function saveTiktokAccount(fields) {
   const now = new Date().toISOString();
-  db.prepare(`INSERT INTO tiktok_accounts (id, name, username, access_token, refresh_token, expires_at, created_at, updated_at)
-    VALUES (@id, @name, @username, @access_token, @refresh_token, @expires_at, @now, @now)
+  db.prepare(`INSERT INTO tiktok_accounts (id, name, username, access_token, refresh_token, expires_at, problem, created_at, updated_at)
+    VALUES (@id, @name, @username, @access_token, @refresh_token, @expires_at, @problem, @now, @now)
     ON CONFLICT(id) DO UPDATE SET name = excluded.name, username = excluded.username, access_token = excluded.access_token,
-      refresh_token = excluded.refresh_token, expires_at = excluded.expires_at, updated_at = excluded.updated_at`)
-    .run({ name: '', username: '', ...getTiktokAccount(fields.id), ...fields, now });
+      refresh_token = excluded.refresh_token, expires_at = excluded.expires_at, problem = excluded.problem, updated_at = excluded.updated_at`)
+    .run({ name: '', username: '', problem: '', ...getTiktokAccount(fields.id), ...fields, now });
   return getTiktokAccount(fields.id);
 }
 export const deleteTiktokAccount = (id) => db.prepare(`DELETE FROM tiktok_accounts WHERE id = ?`).run(String(id));
@@ -1166,6 +1167,7 @@ export function getNudgeCandidates({ minIso, maxIso, limit = 25 }) {
       AND c.last_from_page = 1
       AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id AND m.from_page = 0)
       AND COALESCE(c.nudge_count, 0) = 0
+      AND COALESCE(c.is_test, 0) = 0 AND COALESCE(c.folder, '') = ''
       AND COALESCE(c.ai_paused, 0) = 0
       AND (c.ai_paused_until IS NULL OR c.ai_paused_until < ?)
       AND c.last_message_at <= ?
@@ -1295,6 +1297,9 @@ export function saveProduct(f = {}) {
   row.stock = JSON.stringify(Object.fromEntries(Object.entries({ ...(f.stock || before.stock), ...f.stock_changes })
     .filter(([, v]) => String(v ?? '').trim() !== '').map(([k, v]) => [k.normalize('NFC'), toNumber(v)])
     .filter(([k, n]) => pairs.has(k) && Number.isInteger(n) && n >= 0)));
+  for (const v of Object.values(f.stock_changes || {})) {
+    if (String(v ?? '').trim() !== '' && !(Number.isInteger(toNumber(v)) && toNumber(v) >= 0)) throw new Error(`স্টকের ঘরে শুধু সংখ্যা লিখুন, "${text(v, 20)}" নয়`);
+  }
   if (!row.name) throw new Error('প্রোডাক্টের নাম দিন');
   if (!Number.isInteger(row.price) || row.price <= 0) throw new Error('দাম ঠিক সংখ্যায় দিন');
   if (row.video_url && !/^https?:\/\//.test(row.video_url)) throw new Error('ভিডিও লিংক https:// দিয়ে শুরু হতে হবে');

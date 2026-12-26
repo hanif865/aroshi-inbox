@@ -107,6 +107,10 @@ test('the assistant drafts and summarises but never sends', async () => {
   assert.match(JSON.stringify(prompts.at(-1)), /বেল্টের দাম কত/);
   model = JSON.stringify({ reply: '১ পিস ৩৫০৳', call_as: 'unknown', show_products: [], media: 'none', media_product: '', ask: 'none', ask_product: '', action: 'none', order: { items: [], name: '', phone: '', address: '', zone: 'unknown', note: '' }, team_note: '' });
   assert.equal((await api('/api/conversations/e/assist', { kind: 'draft' })).body.text, '১ পিস ৩৫০৳');
+  const order = { items: [{ product: 'P' + belt.id, qty: 1, size: '', color: '' }], name: 'রিনা', phone: '01712345678', address: 'মিরপুর ১০ রোড ২', zone: 'dhaka', note: '' };
+  incoming('e', 'একটা বেল্ট দিন। রিনা, 01712345678, মিরপুর ১০ রোড ২, ঢাকা');
+  model = JSON.stringify({ ...JSON.parse(model), reply: '', action: 'update_order', order });
+  assert.match((await api('/api/conversations/e/assist', { kind: 'draft' })).body.text, /৪১০৳/, 'a complete order drafts its summary');
   assert.equal(sent.length, 0);
   assert.equal((await api('/api/conversations/e/assist', { kind: 'other' })).status, 400);
 });

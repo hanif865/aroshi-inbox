@@ -76,6 +76,7 @@ async function openPicker(opener) {
   const conv = activeChat();
   if (!conv) return;
   if (!shopState.products.length) await loadShop();
+  if (state.activeConv !== conv.id) return; // another chat was opened meanwhile
   const list = shopState.products.filter((p) => p.active && (!p.page_ids.length || p.page_ids.includes(conv.page_id)));
   const body = el('div', 'desk-body');
   if (!list.length) {
