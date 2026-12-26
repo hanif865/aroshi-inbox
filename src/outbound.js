@@ -38,7 +38,7 @@ function record(conv, result, { text = '', attachments = null, preview = text })
     conversation_id: conv.id,
     page_id: conv.page_id,
     from_page: 1,
-    sender_type: 'bot',
+    sender_type: conv.sent_by || 'bot', // staff can send cards too
     text,
     attachments,
     created_time: new Date().toISOString(),
@@ -58,7 +58,7 @@ function record(conv, result, { text = '', attachments = null, preview = text })
 // Routes one send by channel. The practice chat has nobody on the other side.
 async function deliver(conv, { text = '', direct, messenger }) {
   if (conv.channel === 'practice') return { message_id: localId('practice') };
-  registerOwnSend(conv.id, text, 'bot');
+  registerOwnSend(conv.id, text, conv.sent_by || 'bot');
   if (hasButtons(conv)) return messenger(pageOf(conv));
   const via = channels.get(conv.channel);
   if (!via) throw new Error(`${conv.channel} sender not registered`);

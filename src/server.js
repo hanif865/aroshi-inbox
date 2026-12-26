@@ -58,6 +58,10 @@ import {
   listComments,
   quotePreview,
   setMessageReplyTo,
+  searchConversations,
+  setConversationFolder,
+  setTapsUntil,
+  productsForPage,
   deleteTiktokAccount,
   getTiktokApp,
   listTiktokAccounts,
@@ -67,8 +71,9 @@ import {
 import { orderNumber, orderTotals } from './catalog.js';
 import { isTap } from './flow.js';
 import { authorizeUrl, connectAccount, handleTiktokEvent, sendTiktokMedia, sendTiktokText, validTiktokSignature } from './tiktok.js';
+import { assist, ASSIST_KINDS } from './assistant.js';
 import { orderFormView, submitOrderForm } from './orderForm.js';
-import { PRODUCT_DIR, mimeOfFile } from './outbound.js';
+import { PRODUCT_DIR, mimeOfFile, sendProductCards } from './outbound.js';
 import { sendTextMessage, sendMediaMessage, fetchConversationMessages, fetchMedia, fetchSubscribedApps, fetchAllConversations, fetchAllConversationMessages } from './graph.js';
 import { syncLeadToCrm, maybeAutoSyncLead, handleSafeCommerceEvent } from './crm.js';
 import { startNudger } from './nudger.js';
@@ -710,6 +715,53 @@ app.post('/api/webhook/messenger', (req, res) => {
 // ---- inbox ----
 app.get('/api/conversations', needAuth, (req, res) => {
   res.json(getConversationsList(req.query.page));
+});
+
+app.get('/api/search', needAuth, (req, res) => res.json(searchConversations(req.query.q)));
+
+// The chat named in the address, or a 404 that has already been answered.
+function chatOf(req, res) {
+  const conv = getConversation(req.params.id);
+  if (conv && conv.customer_id) return conv;
+  res.status(404).json({ error: 'কথোপকথন পাওয়া যায়নি' });
+  return null;
+}
+
+// Finished, or put away until a chosen time.
+app.post('/api/conversations/:id/folder', needAuth, (req, res) => {
+  const { folder, remind_at } = req.body || {};
+  if (!chatOf(req, res)) return;
+  const at = folder === 'later' ? new Date(String(remind_at)) : null;
+  if (!['open', 'done', 'later'].includes(folder) || (at && !(at.getTime() > Date.now()))) return res.status(400).json({ error: 'সময়টা ঠিক নেই, সামনের কোনো সময় দিন' });
+  setConversationFolder(req.params.id, folder, at && at.toISOString());
+  res.json({ ok: true });
+});
+
+const TAPS_DAYS = 7;
+app.post('/api/conversations/:id/send-products', needAuth, async (req, res) => {
+  const conv = chatOf(req, res);
+  if (!conv) return;
+  const ids = (Array.isArray(req.body && req.body.product_ids) ? req.body.product_ids : []).map(Number);
+  const products = productsForPage(conv.page_id).filter((p) => ids.includes(p.id)).slice(0, 10);
+  if (!products.length) return res.status(400).json({ error: 'এই চ্যানেলের কোনো প্রোডাক্ট বাছা হয়নি' });
+  try {
+    setTapsUntil(conv.id, new Date(Date.now() + TAPS_DAYS * 86_400_000).toISOString());
+    await sendProductCards({ ...conv, sent_by: 'admin' }, products);
+    if (conv.channel !== 'practice') markHumanReplied(conv.id);
+    res.json({ ok: true });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+const assistLimit = limiter({ max: 30, windowMs: 60_000 });
+app.post('/api/conversations/:id/assist', needAuth, async (req, res) => {
+  const conv = chatOf(req, res);
+  if (!conv) return;
+  const kind = String((req.body && req.body.kind) || '');
+  const question = String((req.body && req.body.question) || '').trim().slice(0, 500);
+  if (!ASSIST_KINDS.includes(kind) || (kind === 'ask' && !question)) return res.status(400).json({ error: 'প্রশ্নটা লিখুন' });
+  if (assistLimit.blocked(req.ip)) return res.status(429).json({ error: 'একটু পরে আবার চেষ্টা করুন' });
+  assistLimit.hit(req.ip);
+  try { res.json({ text: await assist(conv, kind, question) }); } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
 app.get('/api/conversations/:id/messages', needAuth, (req, res) => {

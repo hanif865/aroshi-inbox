@@ -113,13 +113,15 @@
               <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                 <circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>
               </svg>
-              <input id="convSearch" type="text" placeholder="নাম, ফোন বা মেসেজ খুঁজুন..." autocomplete="off" />
+              <input id="convSearch" type="text" placeholder="নাম, ফোন, #অর্ডার বা যেকোনো কথা" autocomplete="off" />
               <button id="convSearchClear" class="search-clear hidden" type="button" title="মুছুন" aria-label="খোঁজা মুছুন">×</button>
             </div>
             <div class="filter-chips" id="convFilters">
               <button type="button" class="chip active" data-filter="all">সব</button>
               <button type="button" class="chip" data-filter="unread">অপঠিত <span id="chipUnreadCount" class="chip-count hidden">0</span></button>
               <button type="button" class="chip" data-filter="phone">ফোন আছে</button>
+              <button type="button" class="chip" data-filter="later">পরে দেখব</button>
+              <button type="button" class="chip" data-filter="done">শেষ</button>
               <button type="button" class="chip chip-wa" data-filter="whatsapp">WhatsApp</button>
               <button type="button" class="chip chip-fb" data-filter="messenger">Messenger</button>
               <button type="button" class="chip" data-filter="tiktok">TikTok</button>
@@ -727,6 +729,7 @@
 
   <script src="products.js"></script>
   <script src="comments.js"></script>
+  <script src="desk.js"></script>
   <script src="app.js"></script>
   <script src="theme-toggle.js"></script>
 </body>

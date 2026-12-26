@@ -37,6 +37,7 @@ const state = {
   prevConvMap: null,
   lastConvSig: '',
   searchQuery: '',
+  searchHits: new Map(), // chat id -> the words found in it
   convFilter: 'all', // 'all' | 'unread' | 'phone'
   threadTimer: null,
   listTimer: null,
@@ -1545,6 +1546,7 @@ const searchClear = $('#convSearchClear');
 
 searchInput.addEventListener('input', () => {
   state.searchQuery = searchInput.value.trim().toLowerCase();
+  searchEverywhere(state.searchQuery);
   searchClear.classList.toggle('hidden', !state.searchQuery);
   state.lastConvSig = '';
   renderConvList();
@@ -1653,7 +1655,8 @@ async function loadConversations() {
 
 function getFilteredConversations() {
   const q = state.searchQuery;
-  return state.conversations.filter((c) => {
+  const list = state.conversations.filter((c) => {
+    if (!inFolder(c)) return false;
     if (state.convFilter === 'unread' && !(c.unread > 0)) return false;
     if (state.convFilter === 'phone' && !c.lead_phone) return false;
     if (['whatsapp', 'tiktok'].includes(state.convFilter) && c.channel !== state.convFilter) return false;
@@ -1666,10 +1669,12 @@ function getFilteredConversations() {
         pageName(c.page_id),
         c.channel,
       ].join(' ').toLowerCase();
-      if (!hay.includes(q)) return false;
+      if (!hay.includes(q) && !state.searchHits.has(c.id)) return false;
     }
     return true;
   });
+  // Reminders whose time has come go first.
+  return [...list.filter((c) => c.folder === 'due'), ...list.filter((c) => c.folder !== 'due')];
 }
 
 function renderConvList() {
@@ -1681,7 +1686,7 @@ function renderConvList() {
     state.activeConv,
     state.pageFilter,
     state.pages.length,
-    items.map((c) => [c.id, c.channel, c.customer_name, c.last_message_at, c.last_message_text, c.last_from_page, c.unread, c.lead_phone, c.lead_status, c.ad_title, c.ai_paused, c.is_test]),
+    items.map((c) => [c.id, c.channel, c.customer_name, c.last_message_at, c.last_message_text, c.last_from_page, c.unread, c.lead_phone, c.lead_status, c.ad_title, c.ai_paused, c.is_test, c.folder, state.searchHits.get(c.id)]),
   ]);
   if (sig === state.lastConvSig) return;
   state.lastConvSig = sig;
@@ -1696,6 +1701,10 @@ function renderConvList() {
         ? 'কোনো অপঠিত মেসেজ নেই।'
         : state.convFilter === 'phone'
           ? 'ফোন নম্বরসহ কোনো কথোপকথন নেই।'
+          : state.convFilter === 'later'
+            ? 'পরে দেখার জন্য কিছু রাখা নেই। চ্যাট খুলে "পরে দেখব" চাপলে এখানে আসবে।'
+          : state.convFilter === 'done'
+            ? 'এখনো কোনো চ্যাট শেষ করা হয়নি।'
           : 'এখনো কোনো কথোপকথন নেই।';
     frag.appendChild(el('div', 'conv-empty', msg));
   } else {
@@ -1723,7 +1732,8 @@ function renderConvList() {
         const you = el('span', 'prev-you', '✓✓');
         prev.appendChild(you);
       }
-      prev.appendChild(document.createTextNode(c.last_message_text || 'কোনো মেসেজ নেই'));
+      const hit = state.searchQuery && state.searchHits.get(c.id);
+      prev.appendChild(document.createTextNode(hit ? '🔎 ' + hit : c.last_message_text || 'কোনো মেসেজ নেই'));
       row2.appendChild(prev);
 
       if (isUnread) {
@@ -1735,6 +1745,9 @@ function renderConvList() {
       if (c.page_id && (state.pages.length > 1 || ch === 'whatsapp' || ch === 'tiktok')) {
         badges.appendChild(channelPill(ch, c.page_id));
       }
+      if (c.folder === 'due') badges.appendChild(el('span', 'pill due', '⏰ সময় হয়েছে'));
+      if (c.folder === 'later') badges.appendChild(el('span', 'pill due', '⏰ ' + new Date(c.remind_at).toLocaleString('bn-BD', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })));
+      if (c.folder === 'done') badges.appendChild(el('span', 'pill', '✓ শেষ'));
       if (c.is_test) badges.appendChild(el('span', 'pill test', '🧪 টেস্ট'));
       if (c.lead_phone) {
         badges.appendChild(el('span', 'pill phone', '📞 ' + c.lead_phone));
@@ -2030,7 +2043,7 @@ function buildThreadShell(conv) {
   const ta = el('textarea');
   ta.id = 'replyInput';
   ta.rows = 1;
-  ta.placeholder = 'মেসেজ লিখুন... (/ = কুইক রিপ্লাই, ছবি পেস্ট করুন)';
+  ta.placeholder = window.innerWidth < 600 ? 'মেসেজ লিখুন' : 'মেসেজ লিখুন... (/ = কুইক রিপ্লাই, ছবি পেস্ট করুন)';
   ta.value = state.drafts[conv.id] || '';
 
   const sendBtn = el('button', 'send-btn');
@@ -2186,6 +2199,7 @@ function buildThreadShell(conv) {
   comp.appendChild(qrBtn);
   comp.appendChild(ta);
   comp.appendChild(sendBtn);
+  compArea.appendChild(deskTools());
   compArea.appendChild(comp);
   thread.appendChild(compArea);
 
@@ -2277,6 +2291,7 @@ function updateThreadHeader(conv) {
     }
   }
 
+  updateDesk(conv);
   renderAiStatusBar(conv);
 
   // Update Ad Attribution Banner

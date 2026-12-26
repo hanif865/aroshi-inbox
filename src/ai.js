@@ -96,11 +96,15 @@ export function aiForChannel(channelId) {
   };
 }
 
+// Cards a staff member sent by hand keep working even where the bot is off.
+const staffSentButtons = (conv) => !!conv.taps_until && new Date(conv.taps_until).getTime() > Date.now();
+
 // A tap answers itself, so it still works while a staff member has the chat: only the
 // bot's own talking is on hold then.
 function shouldAiReply(conv, { tapped = false } = {}) {
   if (!conv || !conv.customer_id) return { ok: false, reason: 'no_conv' };
   const settings = getAiSettingsRaw();
+  if (tapped && staffSentButtons(conv)) return { ok: true, settings };
   const practice = conv.channel === 'practice'; // works even while the bot is off
   if (!settings.enabled && !practice) return { ok: false, reason: 'global_off' };
 
@@ -177,7 +181,7 @@ function isTrivialMessage(text) {
 // Oldest-first history without Facebook's own notices ("… replied to an ad" etc.),
 // which are neither the customer's words nor a reply from us.
 // What a voice message says counts as the customer's own words.
-function realHistory(convId, limit) {
+export function realHistory(convId, limit) {
   return getMessages(convId, limit).filter((m) => !isSystemMessage(m)).map((m) => {
     const heard = (m.understood || []).filter((u) => u.kind === 'voice').map((u) => u.text);
     return {
@@ -392,7 +396,7 @@ export function scheduleAiReply(convId) {
 const TAP_DELAY_MS = 400;
 
 function onlyTaps(conv) {
-  if (!conv || !usesAgent(conv)) return false;
+  if (!conv || !takesTaps(conv)) return false;
   const { taps, rest } = readTaps(historyToAnswer(conv.id), { numbered: !hasButtons(conv) });
   return taps.length > 0 && !rest.length;
 }
@@ -420,6 +424,8 @@ function usesAgent(conv) {
   return on && productsForPage(conv.page_id).length > 0;
 }
 
+const takesTaps = (conv) => usesAgent(conv) || (staffSentButtons(conv) && productsForPage(conv.page_id).length > 0);
+
 function replyTier(conv, lead, history) {
   const { tier, hasRecord, saysOrdered } = classifyConversation(conv, lead, history);
   if (!usesAgent(conv)) return tier;
@@ -435,6 +441,70 @@ function replyTier(conv, lead, history) {
 const TYPING_MS_PER_CHAR = Number(process.env.TYPING_MS_PER_CHAR ?? 25);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+function askAgent({ conv, ai, lead, history, shop, products, confirmed }) {
+  const draft = getOpenOrder(conv.id);
+  const customerTexts = history.filter((m) => !m.from_page).map((m) => m.text || '');
+  return planReply({
+    conv, lead, shop, products, draft, history,
+    note: ai.systemPrompt,
+    confirmed,
+    crmStage: crmStatusText(lead && lead.crm_status),
+    knownPhones: [...customerTexts, lead && lead.phone, draft && draft.phone, conv.channel === 'whatsapp' ? conv.customer_id : '']
+      .map((t) => extractPhone(t || '')).filter(Boolean),
+  }, {
+    generate: (systemPrompt, messages, temperature) => generateAiText({
+      provider: ai.provider, apiKey: ai.apiKey, model: ai.model, systemPrompt, messages, temperature, schema: AGENT_SCHEMA,
+    }),
+    checkText: (reply, prices) => guardViolation(reply, { ...guardsFor(history), prices }),
+  });
+}
+
+const guardsFor = (history) => ({
+  priorPageReplies: priorPageReplies(history, 2),
+  hasPriorPageMsg: history.some((m) => m.from_page),
+});
+
+const addressed = (conv, plan) => (plan.callAs || conv.call_as ? addressOnce(plan.text, getPageTexts(conv.id)) : withoutAddress(plan.text));
+
+// What the bot would answer now, for a staff member to look over and send.
+export async function draftReply(conv, ai, products) {
+  const history = realHistory(conv.id, 40);
+  const lead = getLeadByConversation(conv.id);
+  if (products.length) {
+    const plan = await askAgent({ conv, ai, lead, history, products, shop: shopForPage(conv.page_id), confirmed: getLastConfirmedOrder(conv.id) });
+    if (!plan) throw new Error('ভালো উত্তর বানানো গেল না, আবার চেষ্টা করুন।');
+    return addressed(conv, plan);
+  }
+  return classicReply({ conv, ai, lead, history }).then((r) => r.text);
+}
+
+async function classicReply({ conv, ai, lead, history }) {
+  const { text, priceUnsure } = await generateReplyWithGuards({
+    provider: ai.provider,
+    apiKey: ai.apiKey,
+    model: ai.model,
+    systemPrompt: buildSystemInstruction(ai.systemPrompt, conv, buildOrderContext(conv, lead, history)),
+    messages: chatMessagesOf(history),
+    guards: {
+      ...guardsFor(history),
+      prices: {
+        note: ai.systemPrompt,
+        customerText: history.filter((m) => !m.from_page).map((m) => m.text || '').join('\n'),
+        extraPrices: lead && lead.crm_amount != null ? [lead.crm_amount] : [],
+      },
+    },
+  });
+  return { text: firstName(conv.customer_name) ? addressOnce(text, getPageTexts(conv.id)) : withoutAddress(text), priceUnsure };
+}
+
+const chatMessagesOf = (history) => history
+  .map((m) => {
+    const content = (m.text || '').trim() || (m.attachments ? '[অ্যাটাচমেন্ট পাঠিয়েছে]' : '');
+    return content && { role: m.from_page ? 'assistant' : 'user', content };
+  })
+  .filter(Boolean)
+  .slice(-20);
+
 // Returns the status to record for this run.
 async function runAgent({ conv, check, lead, history, taps, repliedMeanwhile }) {
   const convId = conv.id;
@@ -445,31 +515,11 @@ async function runAgent({ conv, check, lead, history, taps, repliedMeanwhile }) 
     const { order } = applyTaps(taps, { conv, lead, shop, products, draft: getOpenOrder(convId), confirmed });
     if (order) saveOpenOrder(convId, order);
   }
-  const draft = getOpenOrder(convId);
-  const customerTexts = history.filter((m) => !m.from_page).map((m) => m.text || '');
-  const ctx = {
-    conv, lead, shop, products, draft, history,
-    note: check.systemPrompt,
-    confirmed,
-    crmStage: crmStatusText(lead && lead.crm_status),
-    knownPhones: [...customerTexts, lead && lead.phone, draft && draft.phone, conv.channel === 'whatsapp' ? conv.customer_id : '']
-      .map((t) => extractPhone(t || '')).filter(Boolean),
-  };
-
   recordAiStatus(convId, 'generating');
   showTyping(conv);
   const startedAt = Date.now();
 
-  const plan = await planReply(ctx, {
-    generate: (systemPrompt, messages, temperature) => generateAiText({
-      provider: check.provider, apiKey: check.apiKey, model: check.model, systemPrompt, messages, temperature, schema: AGENT_SCHEMA,
-    }),
-    checkText: (reply, prices) => guardViolation(reply, {
-      priorPageReplies: priorPageReplies(history, 2),
-      hasPriorPageMsg: history.some((m) => m.from_page),
-      prices,
-    }),
-  });
+  const plan = await askAgent({ conv, ai: check, lead, history, shop, products, confirmed });
 
   if (conv.channel !== 'practice') {
     const typing = Math.min(4000, (plan ? plan.text.length : 40) * TYPING_MS_PER_CHAR);
@@ -490,8 +540,7 @@ async function runAgent({ conv, check, lead, history, taps, repliedMeanwhile }) 
     return 'agent_unsure';
   }
   // Without a clear name there is no honorific at all; with one, only the first time.
-  const known = plan.callAs || freshConv.call_as;
-  plan.text = known ? addressOnce(plan.text, getPageTexts(convId)) : withoutAddress(plan.text);
+  plan.text = addressed(freshConv, plan);
   return carryOut(freshConv, plan, shop, products);
 }
 
@@ -622,7 +671,7 @@ async function runAiReplyForConversation(convId) {
     const read = new Set(history.map((m) => m.mid));
     const repliedMeanwhile = () => realHistory(convId, 10).some((m) => m.from_page && !read.has(m.mid));
 
-    const { taps, rest } = usesAgent(conv) ? readTaps(history, { numbered: !hasButtons(conv) }) : { taps: [], rest: [] };
+    const { taps, rest } = takesTaps(conv) ? readTaps(history, { numbered: !hasButtons(conv) }) : { taps: [], rest: [] };
     if (taps.length && !rest.length) {
       answered.set(convId, read); // before sending: a failed send must not repeat the taps
       const status = await runTaps({ conv, lead: getLeadByConversation(convId), taps });
@@ -631,16 +680,7 @@ async function runAiReplyForConversation(convId) {
       return;
     }
 
-    const chatMessages = history
-      .map((m) => {
-        const txt = (m.text || '').trim() || (m.attachments ? '[অ্যাটাচমেন্ট পাঠিয়েছে]' : '');
-        if (!txt) return null;
-        return { role: m.from_page ? 'assistant' : 'user', content: txt };
-      })
-      .filter(Boolean)
-      .slice(-20);
-
-    if (!chatMessages.length) return;
+    if (!chatMessagesOf(history).length) return;
 
     // New-vs-old order awareness + priority tier
     const lead = getLeadByConversation(convId);
@@ -678,27 +718,8 @@ async function runAiReplyForConversation(convId) {
     }
 
     showTyping(conv);
-    const orderCtx = buildOrderContext(conv, lead, history);
-    const systemPrompt = buildSystemInstruction(check.systemPrompt, conv, orderCtx);
-
-    const guards = {
-      priorPageReplies: priorPageReplies(history, 2),
-      hasPriorPageMsg: history.some((m) => m.from_page),
-      prices: {
-        note: check.systemPrompt,
-        customerText: history.filter((m) => !m.from_page).map((m) => m.text || '').join('\n'),
-        extraPrices: lead && lead.crm_amount != null ? [lead.crm_amount] : [],
-      },
-    };
     recordAiStatus(convId, 'generating');
-    const { text: replyText, priceUnsure } = await generateReplyWithGuards({
-      provider: check.provider,
-      apiKey: check.apiKey,
-      model: check.model,
-      systemPrompt,
-      messages: chatMessages,
-      guards,
-    });
+    const { text: replyText, priceUnsure } = await classicReply({ conv, ai: check, lead, history });
 
     // Re-check all switches right before sending in case staff paused AI or replied while AI was generating
     const freshConv = getConversation(convId);
@@ -709,7 +730,7 @@ async function runAiReplyForConversation(convId) {
     // answers everything together.
     if (pendingTimers.has(convId) || rerun.has(convId)) { recordAiStatus(convId, 'waiting'); return; }
 
-    await sendText(freshConv, firstName(freshConv.customer_name) ? addressOnce(replyText, getPageTexts(convId)) : withoutAddress(replyText));
+    await sendText(freshConv, replyText);
     answered.set(convId, read);
     errorTries.delete(convId);
     recordAiStatus(convId, priceUnsure ? 'price_unsure' : 'replied');

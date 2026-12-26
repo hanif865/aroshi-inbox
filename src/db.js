@@ -252,6 +252,9 @@ ensureColumn('conversations', 'ad_title', 'TEXT');
 ensureColumn('conversations', 'ad_url', 'TEXT');
 ensureColumn('conversations', 'ad_photo', 'TEXT');
 ensureColumn('conversations', 'ad_source', 'TEXT');
+ensureColumn('conversations', 'folder', "TEXT DEFAULT ''"); // '' | 'done' | 'later'; anything new in the chat clears it
+ensureColumn('conversations', 'remind_at', 'TEXT');         // when a 'later' chat comes back
+ensureColumn('conversations', 'taps_until', 'TEXT');        // staff sent product cards: their buttons answer until then
 ensureColumn('messages', 'page_id', 'TEXT');
 ensureColumn('messages', 'sender_type', 'TEXT'); // customer | bot | admin | nudge | system
 ensureColumn('messages', 'understood', 'TEXT');  // what a voice message says / a picture shows (see media.js)
@@ -305,6 +308,7 @@ if (db.pragma('user_version', { simple: true }) < 1) {
   `).run(new Date(Date.now() + 2 * 24 * 3600_000).toISOString());
   db.pragma('user_version = 1');
 }
+db.exec(`CREATE INDEX IF NOT EXISTS idx_messages_side ON messages(conversation_id, from_page, created_time)`);
 db.exec(`CREATE INDEX IF NOT EXISTS idx_conv_page ON conversations(page_id, last_message_at)`);
 db.exec(`UPDATE conversations SET channel = 'messenger' WHERE channel IS NULL OR channel = ''`);
 db.exec(`UPDATE leads SET channel = 'messenger' WHERE channel IS NULL OR channel = ''`);
@@ -365,6 +369,7 @@ WHERE id = ?
 export function incrementLocalUnread(id, count = 1) {
   if (!count || count <= 0) return;
   _incLocalUnread.run(count, new Date().toISOString(), id);
+  setConversationFolder(id, 'open');
 }
 
 const _markConvRead = db.prepare(`
@@ -411,13 +416,16 @@ export function getConversationsList(pageId) {
            c.last_read_at, c.updated_at,
            COALESCE(c.ai_paused, 0) AS ai_paused,
            c.ai_paused_until, c.ai_status, c.ai_status_at, COALESCE(c.is_test, 0) AS is_test,
-           c.ad_id, c.ad_title, c.ad_url, c.ad_photo, c.ad_source,
+           c.ad_id, c.ad_title, c.ad_url, c.ad_photo, c.ad_source, c.remind_at,
+           CASE
+             WHEN c.folder = 'later' AND c.remind_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now') THEN 'due'
+             ELSE COALESCE(NULLIF(c.folder, ''), 'open')
+           END AS folder,
            CASE
              WHEN COALESCE(c.local_unread, 0) > 0 THEN c.local_unread
              WHEN COALESCE(c.unread, 0) > 0 AND (c.last_read_at IS NULL OR c.last_message_at > c.last_read_at) THEN c.unread
              ELSE 0
            END AS unread,
-           (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS msg_count,
            (SELECT MAX(created_time) FROM messages m WHERE m.conversation_id = c.id AND m.from_page = 0) AS last_customer_at,
            l.id      AS lead_id,
            l.phone   AS lead_phone,
@@ -430,6 +438,45 @@ export function getConversationsList(pageId) {
   if (pageId && pageId !== 'all') { q += ` WHERE c.page_id = ?`; args.push(pageId); }
   q += ` ORDER BY c.last_message_at DESC`;
   return db.prepare(q).all(...args);
+}
+
+export function setConversationFolder(id, folder, remindAt = null) {
+  db.prepare(`UPDATE conversations SET folder = ?, remind_at = ? WHERE id = ?`).run(folder === 'open' ? '' : folder, remindAt, String(id));
+}
+export function setTapsUntil(id, iso) {
+  db.prepare(`UPDATE conversations SET taps_until = ? WHERE id = ?`).run(iso, String(id));
+}
+
+// The same Bengali word can be typed two ways (য় as one letter or as য + a dot).
+const JOINED = { 'ড়': '\u09dc', 'ঢ়': '\u09dd', 'য়': '\u09df' };
+const spellings = (q) => {
+  const apart = q.normalize('NFC');
+  return [...new Set([q, apart, apart.replace(/[ডঢয]\u09bc/g, (c) => JOINED[c.normalize('NFC')] || c)])];
+};
+const SEARCH_LIMIT = 50;
+
+// Chats that mention `q` in any message, in the customer's details or as an order number.
+// Newest first: [{ id, snippet }].
+export function searchConversations(q) {
+  const term = String(q || '').trim();
+  if ([...term].length < 2) return [];
+  const digits = term.replace(/[০-৯]/g, (d) => d.charCodeAt(0) - 0x09e6);
+  const terms = [...new Set([...spellings(term), digits])].map((t) => '%' + t.replace(/[\\%_]/g, '\\$&') + '%');
+  const any = (col) => '(' + terms.map(() => `${col} LIKE ? ESCAPE '\\'`).join(' OR ') + ')';
+  const found = new Map();
+  const add = (rows) => { for (const r of rows) if (!found.has(r.id)) found.set(r.id, r); };
+  if (/^#\d+$/.test(digits)) {
+    add(db.prepare(`SELECT conversation_id AS id, name AS snippet FROM chat_orders WHERE id = ? AND status = 'confirmed'`).all(Number(digits.slice(1)) - 1000));
+  }
+  add(db.prepare(`SELECT conversation_id AS id, COALESCE(NULLIF(address, ''), phone, note) AS snippet FROM leads
+    WHERE ${any('phone')} OR ${any('address')} OR ${any('note')} LIMIT ${SEARCH_LIMIT}`).all(...terms, ...terms, ...terms));
+  add(db.prepare(`SELECT conversation_id AS id, text AS snippet, MAX(created_time) AS at FROM messages
+    WHERE ${any('text')} GROUP BY conversation_id ORDER BY at DESC LIMIT ${SEARCH_LIMIT}`).all(...terms));
+  return [...found.values()].map(({ id, snippet }) => ({ id, snippet: around(snippet || '', term) }));
+}
+function around(text, term) {
+  const at = Math.max(0, text.toLowerCase().indexOf(term.toLowerCase()) - 24);
+  return (at ? '…' : '') + text.slice(at, at + 110).replace(/\s+/g, ' ');
 }
 
 const _getConv = db.prepare(`SELECT * FROM conversations WHERE id = ?`);
