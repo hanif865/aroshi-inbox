@@ -1,8 +1,8 @@
 // The order form a customer opens from the chat. The random code in the link is the only
 // key, so it opens one unfinished order and nothing else, and stops working once used.
-import { deliveryCharge, availableColors, hasStock, itemStock, mergeOrder, missingFields, money, orderNumber, orderTotals, parseBundles } from './catalog.js';
+import { deliveryCharge, availableColors, hasStock, itemStock, mergeOrder, missingFields, money, orderNumber, orderStage, orderTotals, parseBundles } from './catalog.js';
 import { placeFormOrder } from './ai.js';
-import { getConversation, getOrderByFormCode, productsForPage, shopForPage } from './db.js';
+import { getConversation, getLastConfirmedOrder, getLeadByConversation, getOrderByFormCode, productsForPage, shopForPage } from './db.js';
 import { productFileUrl } from './outbound.js';
 import { extractPhone } from './signals.js';
 
@@ -14,7 +14,13 @@ function open(code) {
   if (!conv) return null;
   return { order, conv, shop: shopForPage(conv.page_id), products: productsForPage(conv.page_id) };
 }
-const placed = ({ order, shop }) => ({ done: true, shop: shop.shop_name, number: orderNumber(order) });
+// Where a placed order is now. The lead follows the newest order of the chat only.
+function stageNow({ order, conv }) {
+  const latest = getLastConfirmedOrder(conv.id);
+  const lead = latest && latest.id === order.id && getLeadByConversation(conv.id);
+  return (lead && (orderStage(lead.crm_status) || orderStage(lead.status))) || 'placed';
+}
+const placed = (it) => ({ done: true, shop: it.shop.shop_name, number: orderNumber(it.order), stage: stageNow(it) });
 
 // What the form shows, or null for a link that leads nowhere (any more).
 export function orderFormView(code) {

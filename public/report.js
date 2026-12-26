@@ -28,7 +28,7 @@ async function loadReport() {
 function renderReport(r) {
   $('#reportBody').replaceChildren(tiles(r), dailyChart(r), rankCard('কোন পণ্য বেশি যাচ্ছে', r.products.map((p) => [p.name, p.pieces, `${count(p.pieces)} পিস`]), 'এই সময়ে চ্যাট থেকে কোনো অর্ডার হয়নি।'),
     rankCard('অর্ডার কোথায় থেমে আছে', r.unfinished.map((s) => [STEP_NAMES[s.step], s.count, `${count(s.count)} জন`]), 'অর্ধেক করে থেমে থাকা কোনো অর্ডার নেই।'),
-    questionsCard(r.questions));
+    questionsCard(r.questions), answersCard(r.answers));
 }
 
 function tiles(r) {
@@ -100,15 +100,57 @@ function rankCard(title, rows, empty) {
 function questionsCard(list) {
   const s = card('বট যেগুলোর উত্তর জানত না');
   if (!list.length) { s.appendChild(el('p', 'muted', 'এমন কোনো প্রশ্ন আসেনি।')); return s; }
-  s.appendChild(el('p', 'muted', 'উত্তরগুলো প্রোডাক্টের বিবরণে বা AI বট ট্যাবের দোকানের তথ্যে লিখে দিলে পরের বার বট নিজেই বলবে।'));
+  s.appendChild(el('p', 'muted', 'উত্তরটা একবার লিখে দিন, পরের বার বট নিজেই বলবে।'));
   const ul = el('ul', 'report-questions');
   for (const q of list) {
     const b = el('button');
     b.type = 'button';
     b.append(el('span', null, q.text || 'প্রশ্নটা চ্যাটে দেখুন'), el('small', 'muted', `${q.name || 'ক্রেতা'}, ${shortDay(q.at.slice(0, 10))}`));
     b.addEventListener('click', () => { switchTab('inbox'); openThread(q.id); });
-    const li = el('li');
-    li.appendChild(b);
+    const li = el('li', 'report-question');
+    li.append(b, teachForm(q));
+    ul.appendChild(li);
+  }
+  s.appendChild(ul);
+  return s;
+}
+
+function teachForm(q) {
+  const form = el('form', 'desk-ask');
+  const input = el('input');
+  input.placeholder = 'উত্তরটা লিখুন';
+  input.maxLength = 600;
+  input.required = true;
+  input.setAttribute('aria-label', 'উত্তর: ' + q.text);
+  const save = el('button', 'btn-primary', 'শিখিয়ে দিন');
+  save.type = 'submit';
+  form.append(input, save);
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    save.disabled = true;
+    try { await postJson('/api/answers', { question: q.text || 'আগের প্রশ্ন', answer: input.value, mid: q.mid }); await loadReport(); }
+    catch (err) { alert(err.message); save.disabled = false; }
+  });
+  return form;
+}
+
+function answersCard(list) {
+  const s = card('বটকে যা শেখানো হয়েছে');
+  if (!list.length) { s.appendChild(el('p', 'muted', 'এখনো কিছু শেখানো হয়নি।')); return s; }
+  const ul = el('ul', 'report-questions');
+  for (const a of list) {
+    const li = el('li', 'report-taught');
+    const words = el('div');
+    words.append(el('strong', null, a.question), el('p', null, a.answer));
+    const del = el('button', 'ghost danger', 'মুছুন');
+    del.type = 'button';
+    del.setAttribute('aria-label', 'মুছুন: ' + a.question);
+    del.addEventListener('click', async () => {
+      if (!confirm('এই উত্তরটা মুছবেন? বট আর এটা বলবে না।')) return;
+      await postJson('/api/answers/' + a.id, {}, 'DELETE').catch((e) => alert(e.message));
+      loadReport();
+    });
+    li.append(words, del);
     ul.appendChild(li);
   }
   s.appendChild(ul);

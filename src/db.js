@@ -77,6 +77,13 @@ CREATE TABLE IF NOT EXISTS wa_accounts (
   updated_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS answers (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  question   TEXT NOT NULL,
+  answer     TEXT NOT NULL,
+  mid        TEXT DEFAULT '', -- the note for the team this answers
+  created_at TEXT
+);
 CREATE TABLE IF NOT EXISTS tiktok_app (
   id         INTEGER PRIMARY KEY CHECK (id = 1),
   app_id     TEXT DEFAULT '',
@@ -1382,6 +1389,7 @@ export function getUnfinishedComments(sinceIso) {
 
 // ---- orders taken in the chat ----
 const DRAFT_DAYS = 7; // an unfinished order older than this is forgotten
+const PLACED_DAYS = 60; // how long its page still tells the customer where the order is
 const orderRow = (r) => (r ? { ...r, items: safeParse(r.items) || [] } : null);
 
 export function getOpenOrder(convId) {
@@ -1392,9 +1400,10 @@ export function getOpenOrder(convId) {
 
 // The order a form link leads to: still open and recent, or already placed.
 export function getOrderByFormCode(code) {
-  const since = new Date(Date.now() - DRAFT_DAYS * 24 * 3600_000).toISOString();
-  return orderRow(db.prepare(`SELECT * FROM chat_orders WHERE form_code = ? AND status IN ('draft', 'confirmed') AND updated_at >= ?`)
-    .get(String(code || '-'), since));
+  const since = (days) => new Date(Date.now() - days * 24 * 3600_000).toISOString();
+  return orderRow(db.prepare(`SELECT * FROM chat_orders WHERE form_code = ?
+    AND ((status = 'draft' AND updated_at >= ?) OR (status = 'confirmed' AND updated_at >= ?))`)
+    .get(String(code || '-'), since(DRAFT_DAYS), since(PLACED_DAYS)));
 }
 
 export function getLastConfirmedOrder(convId) {
@@ -1465,6 +1474,17 @@ export function setConversationTest(convId, on) {
   db.prepare(`UPDATE conversations SET is_test = ? WHERE id = ?`).run(on ? 1 : 0, String(convId));
 }
 
+// ---- answers staff taught the bot ----
+export const listAnswers = () => db.prepare(`SELECT id, question, answer FROM answers ORDER BY id DESC`).all();
+const MAX_ANSWERS = 100; // they all go along with every reply
+export function saveAnswer({ question, answer, mid }) {
+  const row = { question: text(question, 300), answer: text(answer, 600), mid: text(mid, 200), now: new Date().toISOString() };
+  if (!row.question || !row.answer) throw new Error('প্রশ্ন আর উত্তর দুটোই লিখুন');
+  if (listAnswers().length >= MAX_ANSWERS) throw new Error('১০০টা উত্তর হয়ে গেছে। পুরোনো কিছু মুছে আবার দিন।');
+  return db.prepare(`INSERT INTO answers (question, answer, mid, created_at) VALUES (@question, @answer, @mid, @now)`).run(row).lastInsertRowid;
+}
+export const deleteAnswer = (id) => db.prepare(`DELETE FROM answers WHERE id = ?`).run(Number(id));
+
 // ---- report, backup, shutdown ----
 const REAL_CHAT = `COALESCE(c.channel, 'messenger') <> 'practice' AND COALESCE(c.is_test, 0) = 0`;
 export function getReportRows(since) {
@@ -1480,8 +1500,8 @@ export function getReportRows(since) {
     replies,
     confirmed: orders('confirmed', 'confirmed_at'),
     drafts: orders('draft', 'updated_at'),
-    questions: db.prepare(`SELECT m.conversation_id, c.customer_name, m.created_time, m.text ${inChats}
-      AND m.sender_type = 'system' AND m.text LIKE '❓%' ORDER BY m.created_time DESC LIMIT 30`).all(since),
+    questions: db.prepare(`SELECT m.mid, m.conversation_id, c.customer_name, m.created_time, m.text ${inChats}
+      AND m.sender_type = 'system' AND m.text LIKE '❓%' AND m.mid NOT IN (SELECT mid FROM answers) ORDER BY m.created_time DESC LIMIT 30`).all(since),
   };
 }
 export const copyDatabase = (file) => db.backup(file);

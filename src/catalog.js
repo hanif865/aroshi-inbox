@@ -215,8 +215,20 @@ export function summaryText(order, shop) {
   return ['🧾 অর্ডারটা একবার মিলিয়ে নিন', ...billLines(order, shop), '', 'সব ঠিক থাকলে "কনফার্ম করছি" লিখুন বা চাপুন।'].join('\n');
 }
 
-export function receiptText(order, shop) {
-  return [`✅ অর্ডার নেওয়া হয়েছে — ${orderNumber(order)}`, ...billLines(order, shop), '', 'আমাদের প্রতিনিধি প্রয়োজনে কল দেবেন। ধন্যবাদ 🌸'].join('\n');
+// The CRM's many words for where an order is, as one of a few steps ('' when unknown).
+export const OUT_TODAY_RE = /(assigned_for_delivery|out_for_delivery|out-for)/i;
+export function orderStage(raw) {
+  const s = String(raw || '').toLowerCase();
+  if (/(cancel|return|refund|ফেরত|বাতিল)/.test(s)) return 'cancelled';
+  if (OUT_TODAY_RE.test(s)) return 'shipped';
+  if (/(deliver|done|complete)/.test(s)) return 'delivered';
+  if (/(ship|transit|courier|dispatch)/.test(s)) return 'shipped';
+  if (/(confirm|pack)/.test(s)) return 'confirmed';
+  return /(created|updated|processing|pending|new)/.test(s) ? 'placed' : '';
+}
+
+export function receiptText(order, shop, url = '') {
+  return [`✅ অর্ডার নেওয়া হয়েছে — ${orderNumber(order)}`, ...billLines(order, shop), '', ...(url ? [`অর্ডার এখন কোথায়, এখানে দেখবেন: ${url}`] : []), 'আমাদের প্রতিনিধি প্রয়োজনে কল দেবেন। ধন্যবাদ 🌸'].join('\n');
 }
 
 // Fingerprint of exactly what the customer was shown. Any change to price, item or

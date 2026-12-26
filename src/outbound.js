@@ -85,7 +85,7 @@ export async function sendText(conv, text, options = []) {
 const stored = (options) => ({ options: options.map((o) => o.title), payloads: options.map((o) => o.payload || '') });
 
 // The order form's address for this chat, '' while the shop has no public address.
-function formUrl(conv, order) {
+export function orderUrl(conv, order) {
   if (conv.channel === 'practice') return '/o/' + order.form_code;
   const base = getShopSettings().public_url;
   return base ? `${base}/o/${order.form_code}` : '';
@@ -95,7 +95,7 @@ const FORM_TITLE = '📝 ঠিকানা দিন';
 // Asks for the delivery details: a button that opens the form inside Messenger, or a link.
 // Without a public address the text alone still works, the customer simply writes back.
 export async function sendForm(conv, text, order) {
-  const url = formUrl(conv, order);
+  const url = orderUrl(conv, order);
   if (!url) return sendText(conv, text);
   const full = hasButtons(conv) ? text : `${text}\n${url}`;
   const result = await deliver(conv, {

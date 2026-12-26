@@ -1,6 +1,6 @@
 // What happened in the last days, for the report tab. Practice and test chats never count.
 import { missingFields } from './catalog.js';
-import { getReportRows, listProducts, shopForPage } from './db.js';
+import { getReportRows, listAnswers, listProducts, shopForPage } from './db.js';
 
 const DAYS = [7, 30, 90];
 // Days as the shop sees them, wherever the server is.
@@ -44,6 +44,7 @@ export function buildReport(wanted) {
     daily: [...perDay.values()],
     products: [...sold.values()].sort((a, b) => b.pieces - a.pieces).slice(0, 8),
     unfinished: STEPS.map((step) => ({ step, count: stops.filter((s) => s === step).length })).filter((s) => s.count),
-    questions: questions.map((q) => ({ id: q.conversation_id, name: q.customer_name, at: q.created_time, text: q.text.replace(/^❓[^:]*:?\s*/, '') })),
+    questions: questions.map((q) => ({ mid: q.mid, id: q.conversation_id, name: q.customer_name, at: q.created_time, text: q.text.replace(/^❓[^:]*:?\s*/, '') })),
+    answers: listAnswers(),
   };
 }

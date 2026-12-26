@@ -14,6 +14,7 @@ import {
   getPageTexts,
   getRecoverableConversations,
   getShopSettings,
+  listAnswers,
   pauseConversationAiUntil,
   productsForPage,
   saveOpenOrder,
@@ -24,9 +25,9 @@ import {
 import { broadcast } from './events.js';
 import { classifyConversation, extractPhone, isSystemMessage, priceViolation, unansweredCustomerMessages } from './signals.js';
 import { AGENT_SCHEMA, leadNote, planReply, teamNoteText } from './agent.js';
-import { missingFields, orderNumber, orderTotals, receiptText, summaryHash, summaryText } from './catalog.js';
+import { OUT_TODAY_RE, missingFields, orderNumber, orderStage, orderTotals, receiptText, summaryHash, summaryText } from './catalog.js';
 import { applyTaps, readTaps, summaryOptions } from './flow.js';
-import { hasButtons, noteForTeam, registerWaSenders, sendChoices, sendFile, sendForm, sendProductCards, sendSlides, sendText, showTyping } from './outbound.js';
+import { hasButtons, noteForTeam, orderUrl, registerWaSenders, sendChoices, sendFile, sendForm, sendProductCards, sendSlides, sendText, showTyping } from './outbound.js';
 import { syncLeadToCrm } from './crm.js';
 import { generateAiText } from './llm.js';
 import { addressOnce, firstName, personaText, withoutAddress } from './persona.js';
@@ -82,6 +83,11 @@ export function markHumanReplied(convId) {
   }
 }
 
+function taughtText() {
+  const list = listAnswers();
+  return list.length ? '[টিমের শেখানো উত্তর, নিজের ভাষায় বলবে]\n' + list.map((a) => `- ${a.question} → ${a.answer}`).join('\n') : '';
+}
+
 // Which model answers for a channel, whether or not the bot is switched on there.
 export function aiForChannel(channelId) {
   const settings = getAiSettingsRaw();
@@ -92,7 +98,7 @@ export function aiForChannel(channelId) {
     provider,
     apiKey: provider === 'openai' ? settings.openai_api_key : settings.gemini_api_key,
     model: cfg.model || (provider === 'openai' ? settings.openai_model : settings.gemini_model),
-    systemPrompt: (cfg.system_prompt || '').trim() || (settings.system_prompt || '').trim(),
+    systemPrompt: [(cfg.system_prompt || '').trim() || (settings.system_prompt || '').trim(), taughtText()].filter(Boolean).join('\n\n'),
   };
 }
 
@@ -271,13 +277,14 @@ async function generateReplyWithGuards({ provider, apiKey, model, systemPrompt, 
 function crmStatusText(raw) {
   const s = String(raw || '').toLowerCase();
   if (!s) return '';
-  if (/(cancel|return|refund|ফেরত|বাতিল)/.test(s)) return 'অর্ডার বাতিল/ফেরত হয়েছে।';
-  if (/(assigned_for_delivery|out_for_delivery|out-for)/.test(s)) return 'অর্ডার আজ ডেলিভারির জন্য বের হয়েছে।';
-  if (/(deliver|done|complete)/.test(s)) return 'অর্ডার ডেলিভার হয়ে গেছে।';
-  if (/(ship|transit|courier|dispatch)/.test(s)) return 'অর্ডার কুরিয়ারে পাঠানো হয়েছে, পথে আছে।';
-  if (/(confirm|pack)/.test(s)) return 'অর্ডার কনফার্ম হয়েছে, প্যাকিং/প্রসেসিং চলছে।';
-  if (/(created|updated|processing|pending)/.test(s)) return 'অর্ডার সিস্টেমে নেওয়া হয়েছে, প্রসেসিং চলছে।';
-  return 'অর্ডার স্ট্যাটাস: ' + raw;
+  if (OUT_TODAY_RE.test(s)) return 'অর্ডার আজ ডেলিভারির জন্য বের হয়েছে।';
+  return {
+    cancelled: 'অর্ডার বাতিল/ফেরত হয়েছে।',
+    delivered: 'অর্ডার ডেলিভার হয়ে গেছে।',
+    shipped: 'অর্ডার কুরিয়ারে পাঠানো হয়েছে, পথে আছে।',
+    confirmed: 'অর্ডার কনফার্ম হয়েছে, প্যাকিং/প্রসেসিং চলছে।',
+    placed: 'অর্ডার সিস্টেমে নেওয়া হয়েছে, প্রসেসিং চলছে।',
+  }[orderStage(raw)] || 'অর্ডার স্ট্যাটাস: ' + raw;
 }
 
 // Decides sales vs support mode from the lead/order record + the latest customer message.
@@ -645,7 +652,7 @@ export async function finishOrder(conv, order, shop, products) {
     const product = products.find((p) => p.id === done.items[0].product_id);
     const photo = product && product.files.find((f) => !f.endsWith('.mp4'));
     if (photo) await sendFile(conv, photo, { product }).catch((e) => console.error(`[ai:${conv.id}] receipt photo failed:`, e.message));
-    await sendText(conv, receiptText(done, shop));
+    await sendText(conv, receiptText(done, shop, conv.channel === 'practice' ? '' : orderUrl(conv, done)));
   } catch (e) {
     noteForTeam(conv, `⚠️ অর্ডার নেওয়া হয়েছে, কিন্তু কাস্টমারের কাছে বিল যায়নি (${e.message})`);
   }

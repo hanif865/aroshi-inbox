@@ -62,6 +62,8 @@ import {
   setConversationFolder,
   setTapsUntil,
   closeDatabase,
+  deleteAnswer,
+  saveAnswer,
   productsForPage,
   deleteTiktokAccount,
   getTiktokApp,
@@ -722,6 +724,11 @@ app.get('/api/conversations', needAuth, (req, res) => {
 });
 
 app.get('/api/report', needAuth, (req, res) => res.json(buildReport(req.query.days)));
+
+app.post('/api/answers', needAuth, (req, res) => {
+  try { res.json({ ok: true, id: saveAnswer(req.body || {}) }); } catch (e) { res.status(400).json({ error: e.message }); }
+});
+app.delete('/api/answers/:id', needAuth, (req, res) => { deleteAnswer(req.params.id); res.json({ ok: true }); });
 
 app.get('/api/search', needAuth, (req, res) => res.json(searchConversations(req.query.q)));
 

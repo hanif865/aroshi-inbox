@@ -100,3 +100,35 @@ test('the database is copied once a day and only the last seven copies stay', as
   assert.equal(left.filter((f) => f.endsWith('.db')).length, 7);
   assert.ok(left.includes('mine.txt'), 'files it did not make stay');
 });
+
+const call = async (p, body, method = body ? 'POST' : 'GET') => {
+  const r = await realFetch(base + p, { method, headers: { cookie, 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
+  return { status: r.status, body: await r.json() };
+};
+
+test('an answer staff teach goes into what the bot knows and off the list', async () => {
+  const [q] = (await report(7)).questions;
+  const { aiForChannel } = await import('../src/ai.js');
+  assert.equal((await call('/api/answers', { question: q.text, answer: ' ', mid: q.mid })).status, 400);
+  const saved = (await call('/api/answers', { question: q.text, answer: 'হাতে ধোবেন, ঠান্ডা পানিতে', mid: q.mid })).body;
+  assert.match(aiForChannel('p1').systemPrompt, /কাপড় ধোয়ার নিয়ম.*হাতে ধোবেন/s);
+  const now = await report(7);
+  assert.deepEqual(now.questions, []);
+  assert.deepEqual(now.answers.map((a) => a.answer), ['হাতে ধোবেন, ঠান্ডা পানিতে']);
+  assert.equal((await call('/api/answers/' + saved.id, null, 'DELETE')).status, 200);
+  assert.ok(!/হাতে ধোবেন/.test(aiForChannel('p1').systemPrompt));
+  assert.equal((await realFetch(base + '/api/answers', { method: 'POST' })).status, 401);
+});
+
+test('the customer can see where the order is, and nothing personal', async () => {
+  const { form_code } = db.getLastConfirmedOrder('won');
+  const stage = async () => (await realFetch(`${base}/api/o/${form_code}`)).json();
+  assert.equal((await stage()).stage, 'placed');
+  for (const [raw, want] of [['packing', 'confirmed'], ['shipped', 'shipped'], ['out_for_delivery', 'shipped'], ['delivered', 'delivered'], ['cancelled', 'cancelled']]) {
+    db.setLeadCrmResult('won', { crm_status: raw });
+    assert.equal((await stage()).stage, want, raw);
+  }
+  assert.ok(!/01712345678/.test(JSON.stringify(await stage())));
+  const { receiptText } = await import('../src/catalog.js');
+  assert.match(receiptText(db.getLastConfirmedOrder('won'), db.getShopSettings(), 'https://shop.example/o/x'), /shop\.example\/o\/x/);
+});

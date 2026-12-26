@@ -115,11 +115,23 @@ function showState(text, again) {
   if (again) { const b = make('button', 'again', 'আবার চেষ্টা করুন'); b.type = 'button'; b.addEventListener('click', load); $('#stateActions').appendChild(b); }
 }
 
+const STAGES = [['placed', 'অর্ডার নেওয়া হয়েছে'], ['confirmed', 'কনফার্ম, প্যাক হচ্ছে'], ['shipped', 'কুরিয়ারে, পথে আছে'], ['delivered', 'পৌঁছে গেছে']];
 function showDone(v) {
   $('#state').hidden = true;
   $('#form').hidden = true;
   $('#doneShop').textContent = v.shop;
   $('#number').textContent = `মেমো নং ${bn(v.number.replace('#', ''))}`;
+  const cancelled = v.stage === 'cancelled';
+  if (cancelled) $('.stamp b').textContent = 'অর্ডারটা বাতিল হয়েছে';
+  const at = STAGES.findIndex(([key]) => key === v.stage);
+  $('#steps').hidden = cancelled;
+  $('#steps').replaceChildren(...STAGES.map(([, label], i) => {
+    const li = document.createElement('li');
+    li.textContent = label;
+    if (i <= at) li.className = 'past';
+    if (i === at) li.setAttribute('aria-current', 'step');
+    return li;
+  }));
   $('#done').hidden = false;
   scrollTo(0, 0);
   $('#done').focus();
