@@ -515,15 +515,21 @@
             </div>
             <div class="ai-grid-2">
               <div class="ai-field"><label for="pr-sizes">সাইজ</label><input id="pr-sizes" type="text" placeholder="M, L, XL" />
-                <small class="ai-hint">কমা দিয়ে। শেষ হওয়া সাইজ মুছে দিন।</small></div>
+                <small class="ai-hint">কমা দিয়ে লিখুন।</small></div>
               <div class="ai-field"><label for="pr-colors">রং</label><input id="pr-colors" type="text" placeholder="কালো, নীল" /></div>
             </div>
+            <details class="pr-stock" id="pr-stockBox">
+              <summary>কোনটা কয়টা আছে</summary>
+              <p class="ai-hint">সংখ্যা দিলে প্রতি অর্ডারে নিজে থেকে কমবে, আর শেষ হলে কাস্টমারকে ওটা দেখাবে না। খালি রাখলে গোনা হয় না।</p>
+              <div id="pr-stockGrid" class="pr-stock-grid"></div>
+            </details>
             <div class="ai-field"><label for="pr-desc">বিবরণ</label><textarea id="pr-desc" rows="4" maxlength="1500" placeholder="কী কাজে লাগে, কার জন্য, কী দিয়ে তৈরি…"></textarea></div>
             <div class="ai-field"><label for="pr-keys">কাস্টমার আর কী নামে খোঁজে</label><input id="pr-keys" type="text" maxlength="400" placeholder="belt, পেটের বেল্ট, slimming" /></div>
             <div class="ai-field"><label for="pr-guide">ব্যবহারের নিয়ম (চাইলে এটাই হুবহু পাঠাবে)</label><textarea id="pr-guide" rows="3" maxlength="1500"></textarea></div>
             <div class="ai-field"><label for="pr-video">ভিডিও লিংক</label><input id="pr-video" type="url" placeholder="https://…" /></div>
             <div class="ai-field">
               <label for="pr-files">ছবি ও ছোট ভিডিও (প্রথম ছবিটা কার্ডে যাবে, সর্বোচ্চ ১০টা)</label>
+              <small class="ai-hint" id="pr-colorHint">কোন ছবিতে কোন রং সেটা বেছে দিলে কাস্টমার ছবি দেখে রং বাছতে পারবে।</small>
               <div id="pr-thumbs" class="pr-thumbs"></div>
               <input id="pr-files" type="file" accept="image/jpeg,image/png,image/webp,image/gif,video/mp4" multiple />
             </div>

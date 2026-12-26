@@ -216,3 +216,40 @@ test('a tap whose text Facebook delivered first still counts as a tap', async ()
   assert.ok(option(out[0], '১টা'));
   assert.equal(calls.length, 0);
 });
+
+test('a confirmed order takes its pieces out of the stock count', async () => {
+  const p = db.saveProduct({ name: 'বোরকা', price: 800, sizes: 'M, L', stock: { 'M|': 2 } });
+  const ready = (psid, size, qty) => db.saveOpenOrder('t_' + psid, {
+    items: [{ product_id: p.id, code: '', name: p.name, price: 800, qty_prices: '', qty, qty_ok: true, size, color: '' }],
+    name: 'রিনা', phone: '01712345678', address: 'মিরপুর ১০', zone: 'dhaka', note: '',
+  });
+  for (const id of ['21', '22', '23']) await tap(id, 'AI_NONE');
+  ready('21', 'M', 1); ready('22', 'M', 2); ready('23', 'L', 1);
+  const confirm = 'AI_ORDER:confirm';
+  assert.match((await tap('21', confirm))[0].text, /মিলিয়ে নিন/, 'the first press only shows the bill');
+  await tap('22', confirm);
+  await tap('21', confirm);
+  assert.deepEqual(db.getProduct(p.id).stock, { 'M|': 1 });
+
+  let out = await tap('22', confirm);
+  assert.match(out[0].text, /বোরকা M.*১টা/s, 'two were wanted, one is left');
+  assert.equal(db.getOpenOrder('t_22').items[0].qty, 1);
+  await tap('22', confirm);
+  assert.deepEqual(db.getProduct(p.id).stock, { 'M|': 0 });
+  await tap('23', confirm); await tap('23', confirm);
+  assert.deepEqual(db.getProduct(p.id).stock, { 'M|': 0 }, 'a size that is not counted stays uncounted');
+
+  ready('23', 'M', 1);
+  out = await tap('23', confirm);
+  assert.match(out[0].text, /শেষ হয়ে গেছে/);
+  assert.deepEqual(out[0].options.map((o) => o.title), ['L']);
+  db.deleteProduct(p.id);
+});
+
+test('changing the price of a product keeps its photo colours and stock', () => {
+  const p = db.saveProduct({ ...db.getProduct(abaya.id), stock: { '52|কালো': '৩' } });
+  assert.deepEqual(p.stock, { '52|কালো': 3 });
+  const same = db.saveProduct({ id: p.id, name: p.name, price: 1500, sizes: '52, 54', colors: 'কালো, নীল', files: p.files });
+  assert.deepEqual([same.stock, same.photo_colors], [p.stock, p.photo_colors]);
+  db.saveProduct({ ...same, stock: {} });
+});

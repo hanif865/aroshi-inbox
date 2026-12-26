@@ -97,6 +97,8 @@ function renderProducts() {
     const extra = [p.sizes.length && 'সাইজ ' + p.sizes.join(', '), p.colors.length && 'রং ' + p.colors.join(', '), p.code && 'কোড ' + p.code].filter(Boolean);
     if (extra.length) info.appendChild(el('span', 'muted', extra.join(' · ')));
     const tags = el('div', 'badges');
+    const sold = Object.entries(p.stock || {}).filter(([, n]) => n === 0).map(([k]) => k.split('|').filter(Boolean).join(' '));
+    if (p.in_stock && sold.length) tags.appendChild(el('span', 'pill out', 'শেষ: ' + (sold.filter(Boolean).join(', ') || 'সব')));
     if (!p.in_stock) tags.appendChild(el('span', 'pill out', 'স্টক শেষ'));
     if (!p.active) tags.appendChild(el('span', 'pill', 'বন্ধ'));
     if (!p.code) tags.appendChild(el('span', 'pill out', 'CRM কোড নেই'));
@@ -131,6 +133,8 @@ function openProductForm(p) {
   shopState.editing = p && p.id ? p.id : null;
   const v = p || {};
   shopState.files = [...(v.files || [])];
+  shopState.photoColors = { ...(v.photo_colors || {}) };
+  shopState.stock = { ...(v.stock || {}) };
   $('#productFormTitle').textContent = shopState.editing ? 'প্রোডাক্ট এডিট' : 'নতুন প্রোডাক্ট';
   $('#pr-name').value = v.name || '';
   $('#pr-code').value = v.code || '';
@@ -160,13 +164,48 @@ function openProductForm(p) {
   for (const x of others) related.appendChild(checkbox(x.name, x.id, (v.related || []).includes(x.id)));
   if (!others.length) related.appendChild(el('span', 'muted', 'আরেকটা প্রোডাক্ট যোগ করলে এখানে বাছতে পারবেন।'));
   if (!state.pages.length) pages.appendChild(el('span', 'muted', 'এখনো কোনো চ্যানেল যোগ করা হয়নি।'));
-  renderThumbs();
+  $('#pr-stockBox').open = Object.keys(shopState.stock).length > 0;
+  renderVariants();
   $('#productForm').classList.remove('hidden');
   $('#productForm').scrollIntoView({ block: 'nearest' });
   $('#pr-name').focus();
 }
 
+// ---- sizes and colours: which photo shows which colour, and how many are left ----
+const listIn = (id) => [...new Set($(id).value.split(/[,،]/).map((x) => x.trim().normalize('NFC')).filter(Boolean))].slice(0, 12);
+
+function renderVariants() {
+  renderThumbs();
+  const grid = $('#pr-stockGrid');
+  grid.innerHTML = '';
+  const [sizes, colors] = [listIn('#pr-sizes'), listIn('#pr-colors')];
+  for (const color of colors.length ? colors : ['']) {
+    for (const size of sizes.length ? sizes : ['']) {
+      const key = `${size}|${color}`;
+      const lab = el('label', null, [size, color].filter(Boolean).join(', ') || 'মোট');
+      const inp = el('input');
+      inp.type = 'text'; inp.inputMode = 'numeric'; inp.maxLength = 5; inp.placeholder = '–';
+      inp.value = shopState.stock[key] ?? '';
+      inp.addEventListener('input', () => { if (inp.value.trim()) shopState.stock[key] = inp.value.trim(); else delete shopState.stock[key]; });
+      lab.appendChild(inp);
+      grid.appendChild(lab);
+    }
+  }
+}
+
+function colorPicker(file, colors, n) {
+  const s = el('select');
+  s.setAttribute('aria-label', `ছবি ${toBnDigits(n)}-এর রং`);
+  s.appendChild(new Option('রং?', ''));
+  for (const c of colors) s.appendChild(new Option(c, c));
+  s.value = colors.includes(shopState.photoColors[file]) ? shopState.photoColors[file] : '';
+  s.addEventListener('change', () => { if (s.value) shopState.photoColors[file] = s.value; else delete shopState.photoColors[file]; });
+  return s;
+}
+
 function renderThumbs() {
+  const colors = listIn('#pr-colors');
+  $('#pr-colorHint').classList.toggle('hidden', !colors.length);
   const box = $('#pr-thumbs');
   box.innerHTML = '';
   shopState.files.forEach((f, i) => {
@@ -179,6 +218,7 @@ function renderThumbs() {
     x.setAttribute('aria-label', 'ছবিটা বাদ দিন');
     x.addEventListener('click', () => { shopState.files.splice(i, 1); renderThumbs(); });
     t.append(pic, x);
+    if (!isClip(f) && colors.length) t.appendChild(colorPicker(f, colors, i + 1));
     box.appendChild(t);
   });
 }
@@ -239,6 +279,7 @@ document.addEventListener('DOMContentLoaded', () => {
   $('#practiceBtn').addEventListener('click', () => openPractice(false));
   $('#newProductBtn').addEventListener('click', newProduct);
   $('#pr-cancel').addEventListener('click', () => $('#productForm').classList.add('hidden'));
+  for (const id of ['#pr-sizes', '#pr-colors']) $(id).addEventListener('change', renderVariants);
   $('#pr-files').addEventListener('change', async (e) => { await uploadProductFiles([...e.target.files]); e.target.value = ''; });
 
   $('#shopForm').addEventListener('submit', async (e) => {
@@ -265,6 +306,7 @@ document.addEventListener('DOMContentLoaded', () => {
         name: $('#pr-name').value, code: $('#pr-code').value, price: $('#pr-price').value, qty_prices: $('#pr-bundles').value,
         sizes: $('#pr-sizes').value, colors: $('#pr-colors').value, description: $('#pr-desc').value, keywords: $('#pr-keys').value,
         guide: $('#pr-guide').value, video_url: $('#pr-video').value, files: shopState.files,
+        photo_colors: shopState.photoColors, stock: shopState.stock,
         related: [...document.querySelectorAll('#pr-related input:checked')].map((x) => x.value),
         page_ids: [...document.querySelectorAll('#pr-pages input:checked')].map((x) => x.value),
         in_stock: $('#pr-stock').checked, active: $('#pr-active').checked,
@@ -334,6 +376,15 @@ function productCardsNode(att) {
 function optionsNode(att) {
   const wrap = el('div', 'chat-options');
   (att.options || []).forEach((o, i) => wrap.appendChild(tapButton(o, o, (att.payloads || [])[i])));
+  return wrap;
+}
+
+// Staff can open the same form, to fill it in for someone on the phone.
+function orderFormNode(att) {
+  const wrap = el('div', 'chat-options');
+  const a = el('a', 'form-link', att.title);
+  a.href = att.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+  wrap.appendChild(a);
   return wrap;
 }
 

@@ -93,6 +93,7 @@ export function applyTaps(taps, ctx) {
   let order = ctx.draft && { ...ctx.draft, items: ctx.draft.items.map((i) => ({ ...i })) };
   let say = [];
   let effect = null;
+  const news = [];
   let step = false; // whether the next question should follow
 
   const gone = (p) => {
@@ -131,7 +132,7 @@ export function applyTaps(taps, ctx) {
       if (a === 'change') { say = [{ text: 'কী বদলাবেন? এখানে ঠিক করে নিন, নইলে লিখেও বলতে পারেন।', form: true }]; step = false; continue; }
       if (a === 'same' && lead) Object.assign(order, { phone: lead.phone || order.phone, address: lead.address || order.address });
       if (a === 'confirm') {
-        refresh(order, byId);
+        news.push(...refresh(order, byId));
         if (!missingFields(order, shop, products).length && summaryHash(order, shop) === order.summary_hash) return { order, effect: 'confirm', say: [] };
       }
       say = []; step = true;
@@ -161,18 +162,34 @@ export function applyTaps(taps, ctx) {
     say = []; step = true;
   }
 
-  if (order) refresh(order, byId);
+  if (order) news.push(...refresh(order, byId));
   if (step && order) {
     if (!order.items.length) gone(null);
     else { const next = nextStep(order, ctx); say = next.say; effect = next.effect; }
+    if (news.length) say = say.length ? [{ ...say[0], text: `${news.join('\n')}\n${say[0].text}` }, ...say.slice(1)] : [{ text: news.join('\n') }];
   }
   return { order, effect, say };
 }
 
 // Prices and stock as they are now, not as they were when the item was picked.
+// Returns what the customer has to be told about it.
 function refresh(order, byId) {
-  order.items = order.items.filter((i) => { const p = byId.get(i.product_id); return p && hasStock(p); })
-    .map((i) => { const p = byId.get(i.product_id); return { ...i, code: p.code, name: p.name, price: p.price, qty_prices: p.qty_prices }; });
+  const news = [];
+  order.items = order.items.flatMap((old) => {
+    const p = byId.get(old.product_id);
+    if (!p || !hasStock(p)) { news.push(`${old.name} এইমাত্র শেষ হয়ে গেছে, তাই ওটা বাদ দিলাম।`); return []; }
+    const i = { ...old, code: p.code, name: p.name, price: p.price, qty_prices: p.qty_prices };
+    const left = itemStock(p, i);
+    const which = [p.name, i.size, i.color].filter(Boolean).join(' ');
+    if (left === 0) {
+      news.push(`${which} এইমাত্র শেষ হয়ে গেছে।`);
+      if (!availableSizes(p, i.color).length) i.color = '';
+      return [{ ...i, size: '' }];
+    }
+    if (left != null && left < i.qty) { news.push(`${which} আর ${bn(left)}টা আছে, তাই ${bn(left)}টা রাখলাম।`); i.qty = left; }
+    return [i];
+  });
+  return news;
 }
 
 // The one thing to ask next. Wording varies with the chat, so two people (or two products)
