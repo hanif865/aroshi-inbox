@@ -1291,7 +1291,9 @@ export function saveProduct(f = {}) {
   const before = (row.id && getProduct(row.id)) || {}; // whoever does not mention these leaves them as they are
   row.photo_colors = JSON.stringify(Object.fromEntries(Object.entries(f.photo_colors || before.photo_colors || {}).filter(([file, c]) => files.includes(file) && colors.includes(c))));
   const pairs = new Set((sizes.length ? sizes : ['']).flatMap((s) => (colors.length ? colors : ['']).map((c) => stockKey(s, c))));
-  row.stock = JSON.stringify(Object.fromEntries(Object.entries(f.stock || before.stock || {}).map(([k, v]) => [k.normalize('NFC'), toNumber(v)])
+  // `stock_changes` holds only the counts someone typed: pieces sold meanwhile stay sold.
+  row.stock = JSON.stringify(Object.fromEntries(Object.entries({ ...(f.stock || before.stock), ...f.stock_changes })
+    .filter(([, v]) => String(v ?? '').trim() !== '').map(([k, v]) => [k.normalize('NFC'), toNumber(v)])
     .filter(([k, n]) => pairs.has(k) && Number.isInteger(n) && n >= 0)));
   if (!row.name) throw new Error('প্রোডাক্টের নাম দিন');
   if (!Number.isInteger(row.price) || row.price <= 0) throw new Error('দাম ঠিক সংখ্যায় দিন');
@@ -1437,7 +1439,8 @@ export const confirmOpenOrder = db.transaction((convId, { delivery, total, lead_
   const now = new Date().toISOString();
   db.prepare(`UPDATE chat_orders SET status = 'confirmed', delivery = ?, total = ?, confirmed_at = ?, updated_at = ? WHERE id = ?`)
     .run(delivery, total, now, now, cur.id);
-  for (const i of cur.items) takeStock(i);
+  const conv = getConversation(convId) || {};
+  if (conv.channel !== 'practice' && !conv.is_test) for (const i of cur.items) takeStock(i);
   const one = cur.items.length === 1 ? cur.items[0] : { size: '', color: '' };
   db.prepare(`
     UPDATE leads SET customer_name = ?, phone = ?, address = ?, note = ?, status = 'new', qty = ?, size = ?, color = ?,

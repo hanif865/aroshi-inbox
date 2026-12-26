@@ -371,7 +371,7 @@ export async function testAiReply({ message, provider, model, channel_id, system
 
 export function scheduleAiReply(convId) {
   const conv = getConversation(convId);
-  const tapped = onlyTaps(conv);
+  const tapped = answersTaps(conv);
   const check = shouldAiReply(conv, { tapped });
   if (!check.ok) { recordAiStatus(convId, check.reason); return; }
 
@@ -395,10 +395,12 @@ export function scheduleAiReply(convId) {
 // Just long enough to gather a double tap or the same event delivered twice.
 const TAP_DELAY_MS = 400;
 
-function onlyTaps(conv) {
+// Whether the waiting messages are answered as taps. Where the bot may not talk (staff
+// have the chat, or it is off) the taps are still answered and the writing is left to staff.
+function answersTaps(conv) {
   if (!conv || !takesTaps(conv)) return false;
   const { taps, rest } = readTaps(historyToAnswer(conv.id), { numbered: !hasButtons(conv) });
-  return taps.length > 0 && !rest.length;
+  return taps.length > 0 && (!rest.length || !shouldAiReply(conv).ok);
 }
 
 // History to answer from. A customer message can carry an earlier timestamp than our
@@ -532,6 +534,8 @@ async function runAgent({ conv, check, lead, history, taps, repliedMeanwhile }) 
   const recheck = shouldAiReply(freshConv);
   if (!recheck.ok) return recheck.reason;
   if (repliedMeanwhile()) return 'idle';
+  const latest = getLastConfirmedOrder(convId);
+  if ((latest && latest.id) !== (confirmed && confirmed.id)) return 'idle'; // ordered through the form meanwhile: this answer is out of date
   if (pendingTimers.has(convId) || rerun.has(convId)) return 'waiting';
 
   if (!plan) {
@@ -621,6 +625,7 @@ async function sendProductMedia(conv, { type, product }) {
 
 // Takes the order. Everything up to the CRM push happens before the first wait.
 export async function finishOrder(conv, order, shop, products) {
+  if (!getOpenOrder(conv.id)) return 'idle'; // the form or a second message has already placed it
   const { delivery, total } = orderTotals(order, shop);
   saveOpenOrder(conv.id, order);
   const done = confirmOpenOrder(conv.id, { delivery, total, lead_note: leadNote(order, shop) });
@@ -648,12 +653,26 @@ export async function finishOrder(conv, order, shop, products) {
   return 'replied';
 }
 
+// The form was sent. A question typed just before it still gets its answer, after the bill.
+const CONFIRMS_RE = /কনফার্ম|confirm/iu;
+export async function placeFormOrder(conv, order, shop, products) {
+  const history = realHistory(conv.id, 40);
+  const { rest } = readTaps(history, { numbered: !hasButtons(conv) });
+  const asked = rest.filter((m) => !isTrivialMessage(m.text) && !CONFIRMS_RE.test(m.text));
+  cancelPendingAi(conv.id);
+  await finishOrder(conv, order, shop, products); // the order itself is stored before the first wait
+  if (!asked.length) return;
+  answered.set(conv.id, new Set(history.filter((m) => !asked.includes(m)).map((m) => m.mid)));
+  scheduleAiReply(conv.id);
+}
+
 async function runAiReplyForConversation(convId) {
   if (inFlight.has(convId)) { rerun.add(convId); return; }
   inFlight.add(convId);
   try {
     const conv = getConversation(convId);
-    const check = shouldAiReply(conv, { tapped: onlyTaps(conv) });
+    const tapped = answersTaps(conv);
+    const check = shouldAiReply(conv, { tapped });
     if (!check.ok) { recordAiStatus(convId, check.reason); return; }
 
     let history = historyToAnswer(convId);
@@ -661,7 +680,7 @@ async function runAiReplyForConversation(convId) {
     // Safety guard: never reply if the very latest message is already from the page/shop
     if (history[history.length - 1].from_page) { recordAiStatus(convId, 'idle'); return; }
     // Listen to voice messages and look at pictures first: they can change everything below.
-    if (usesAgent(conv) && hasUnreadMedia(unansweredCustomerMessages(history))) {
+    if (!tapped && usesAgent(conv) && hasUnreadMedia(unansweredCustomerMessages(history))) {
       recordAiStatus(convId, 'generating');
       showTyping(conv);
       await understandMedia(unansweredCustomerMessages(history), check, productsForPage(conv.page_id));
@@ -672,9 +691,10 @@ async function runAiReplyForConversation(convId) {
     const repliedMeanwhile = () => realHistory(convId, 10).some((m) => m.from_page && !read.has(m.mid));
 
     const { taps, rest } = takesTaps(conv) ? readTaps(history, { numbered: !hasButtons(conv) }) : { taps: [], rest: [] };
-    if (taps.length && !rest.length) {
+    if (tapped && taps.length) {
       answered.set(convId, read); // before sending: a failed send must not repeat the taps
       const status = await runTaps({ conv, lead: getLeadByConversation(convId), taps });
+      if (rest.length) noteForTeam(conv, '💬 বাটন চাপার সাথে এটাও লিখেছেন, উত্তর দিন: ' + rest.map((m) => m.text || '[ছবি/ভয়েস]').join(' / ').slice(0, 300));
       errorTries.delete(convId);
       recordAiStatus(convId, status);
       return;

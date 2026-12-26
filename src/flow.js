@@ -29,9 +29,10 @@ function qtyOptions(p, item) {
 }
 
 // ---- reading taps ----
-const NUMBER = /^\s*([0-9০-৯]{1,2})\s*(টা|টি|পিস|পিছ|ta|pcs?)?\s*[.।]?\s*$/iu;
-const numberIn = (text) => {
-  const m = NUMBER.exec(String(text || '').normalize('NFC'));
+const NUMBER = /^\s*([0-9০-৯]{1,2})\s*[.।]?\s*$/u;
+const PIECES = /^\s*([0-9০-৯]{1,2})\s*(?:টা|টি|পিস|পিছ|ta|pcs?)?\s*[.।]?\s*$/iu;
+const numberIn = (text, pattern) => {
+  const m = pattern.exec(String(text || '').normalize('NFC'));
   return m ? Number(m[1].replace(/[০-৯]/g, (d) => '০১২৩৪৫৬৭৮৯'.indexOf(d))) : 0;
 };
 
@@ -46,9 +47,9 @@ function tapOf(m, history, numbered) {
   if (!payloads.length) return '';
   const hit = findOption(offered.options, m.text);
   if (hit >= 0) return payloads[hit] || '';
-  const n = numberIn(m.text);
-  if (!n) return '';
   const qty = /^AI_SET:qty:(\d+):/.exec(payloads[0]);
+  const n = numberIn(m.text, qty ? PIECES : NUMBER); // "২টা" is a quantity, not the second colour
+  if (!n) return '';
   if (qty) return set('qty', qty[1], n);
   return (numbered && payloads[n - 1]) || '';
 }
@@ -97,9 +98,11 @@ export function applyTaps(taps, ctx) {
   let step = false; // whether the next question should follow
 
   const gone = (p) => {
-    say = [{ text: p ? `${p.name} এখন স্টকে নেই। এগুলো আছে, দেখুন তো কোনটা ভালো লাগে:` : 'ওটা এখন আর নেই। এগুলো আছে, দেখুন তো:' },
-      { products: products.filter((x) => x !== p && hasStock(x)).slice(0, 10) }];
+    const others = products.filter((x) => x !== p && hasStock(x)).slice(0, 10);
     step = false;
+    if (!others.length) { say = [{ text: `${p ? p.name : 'ওটা'} এখন আর নেই 🙂` }]; return; }
+    say = [{ text: p ? `${p.name} এখন স্টকে নেই। এগুলো আছে, দেখুন তো কোনটা ভালো লাগে:` : 'ওটা এখন আর নেই। এগুলো আছে, দেখুন তো:' },
+      { products: others }];
   };
   const itemFor = (p) => {
     order ||= startOrder(ctx);

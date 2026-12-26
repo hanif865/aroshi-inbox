@@ -1,7 +1,7 @@
 // The order form a customer opens from the chat. The random code in the link is the only
 // key, so it opens one unfinished order and nothing else, and stops working once used.
 import { deliveryCharge, availableColors, hasStock, itemStock, mergeOrder, missingFields, money, orderNumber, orderTotals, parseBundles } from './catalog.js';
-import { cancelPendingAi, finishOrder } from './ai.js';
+import { placeFormOrder } from './ai.js';
 import { getConversation, getOrderByFormCode, productsForPage, shopForPage } from './db.js';
 import { productFileUrl } from './outbound.js';
 import { extractPhone } from './signals.js';
@@ -75,8 +75,7 @@ export function submitOrderForm(code, input) {
   const { total } = orderTotals(order, shop);
   if (Number(input.total) !== total) return conflict(`দাম বদলেছে, এখন মোট ${money(total)}। ঠিক থাকলে আবার পাঠান।`);
 
-  cancelPendingAi(conv.id);
   // The order is saved before the first wait; the bill, the CRM and the notes follow.
-  finishOrder(conv, order, shop, products).catch((e) => console.error(`[form:${conv.id}] after the order:`, e.message));
+  placeFormOrder(conv, order, shop, products).catch((e) => console.error(`[form:${conv.id}] after the order:`, e.message));
   return { status: 200, body: placed(open(code)) };
 }

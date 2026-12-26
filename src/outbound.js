@@ -65,8 +65,9 @@ async function deliver(conv, { text = '', direct, messenger }) {
   return direct(via);
 }
 
-// Channels without buttons get their choices as a numbered list instead.
-export const hasButtons = (conv) => !['whatsapp', 'tiktok'].includes(conv.channel);
+// Only Messenger (and the practice chat) has buttons. Elsewhere choices go out as a numbered
+// list, through the sender that channel registered.
+export const hasButtons = (conv) => ['messenger', 'practice'].includes(conv.channel || 'messenger');
 const MAX_QUICK_REPLIES = 13;
 
 // Text, with optional tap-to-answer options: { title, payload } (see flow.js).

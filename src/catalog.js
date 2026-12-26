@@ -125,10 +125,12 @@ export function mergeOrder(current, wanted, { products, knownPhones = [], custom
       size: pick(p.sizes, w.size), color: pick(p.colors, w.color),
     };
     if (itemStock(p, item) === 0) { details.push(`${p.name} ${[item.size, item.color].filter(Boolean).join(' ')} এখন শেষ, অন্য সাইজ বা রং বাছতে বলো`); item.size = ''; }
-    else if (itemStock(p, item) < item.qty && itemStock(p, item) != null) { item.qty = itemStock(p, item); details.push(`${p.name} ${[item.size, item.color].filter(Boolean).join(' ')} আছে মাত্র ${item.qty}টা, সেটা জানাও`); }
     const same = order.items.find((i) => i.product_id === p.id && i.size === item.size && i.color === item.color);
-    if (same) same.qty = Math.min(99, same.qty + item.qty);
-    else order.items.push(item);
+    if (same) same.qty += item.qty; else order.items.push(item);
+    const line = same || item;
+    const left = itemStock(p, line) || 99; // 0 has been dealt with above
+    if (line.qty > left && left < 99) details.push(`${p.name} ${[line.size, line.color].filter(Boolean).join(' ')} আছে মাত্র ${left}টা, সেটা জানাও`);
+    line.qty = Math.min(99, left, line.qty);
   }
 
   if (wanted.name) order.name = wanted.name;

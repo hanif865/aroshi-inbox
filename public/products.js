@@ -109,7 +109,7 @@ function renderProducts() {
     const acts = el('div', 'product-acts');
     const stock = el('button', 'ghost', p.in_stock ? 'স্টক শেষ করুন' : 'স্টকে আনুন');
     stock.type = 'button';
-    stock.addEventListener('click', () => saveAndReload({ ...p, in_stock: !p.in_stock }));
+    stock.addEventListener('click', () => saveAndReload({ ...p, stock: undefined, in_stock: !p.in_stock }));
     const edit = el('button', 'ghost', 'এডিট');
     edit.type = 'button';
     edit.addEventListener('click', () => openProductForm(p));
@@ -135,6 +135,7 @@ function openProductForm(p) {
   shopState.files = [...(v.files || [])];
   shopState.photoColors = { ...(v.photo_colors || {}) };
   shopState.stock = { ...(v.stock || {}) };
+  shopState.stockChanges = {}; // only what is typed is sent, orders may arrive meanwhile
   $('#productFormTitle').textContent = shopState.editing ? 'প্রোডাক্ট এডিট' : 'নতুন প্রোডাক্ট';
   $('#pr-name').value = v.name || '';
   $('#pr-code').value = v.code || '';
@@ -186,7 +187,7 @@ function renderVariants() {
       const inp = el('input');
       inp.type = 'text'; inp.inputMode = 'numeric'; inp.maxLength = 5; inp.placeholder = '–';
       inp.value = shopState.stock[key] ?? '';
-      inp.addEventListener('input', () => { if (inp.value.trim()) shopState.stock[key] = inp.value.trim(); else delete shopState.stock[key]; });
+      inp.addEventListener('input', () => { shopState.stock[key] = shopState.stockChanges[key] = inp.value.trim(); });
       lab.appendChild(inp);
       grid.appendChild(lab);
     }
@@ -306,7 +307,7 @@ document.addEventListener('DOMContentLoaded', () => {
         name: $('#pr-name').value, code: $('#pr-code').value, price: $('#pr-price').value, qty_prices: $('#pr-bundles').value,
         sizes: $('#pr-sizes').value, colors: $('#pr-colors').value, description: $('#pr-desc').value, keywords: $('#pr-keys').value,
         guide: $('#pr-guide').value, video_url: $('#pr-video').value, files: shopState.files,
-        photo_colors: shopState.photoColors, stock: shopState.stock,
+        photo_colors: shopState.photoColors, stock_changes: shopState.stockChanges,
         related: [...document.querySelectorAll('#pr-related input:checked')].map((x) => x.value),
         page_ids: [...document.querySelectorAll('#pr-pages input:checked')].map((x) => x.value),
         in_stock: $('#pr-stock').checked, active: $('#pr-active').checked,
