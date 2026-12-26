@@ -2790,17 +2790,22 @@ function leadRow(r) {
     sel.appendChild(o);
   }
   const tdPage = el('td'); tdPage.appendChild(el('span', 'muted', pageName(r.page_id)));
-  const tdName = el('td'); tdName.appendChild(name);
+  const tdName = el('td');
+  const who = el('div', 'lead-who');
+  who.appendChild(avatarEl(r.customer_name, 'sm'));
+  who.appendChild(name);
+  tdName.appendChild(who);
   const tdPhone = el('td'); tdPhone.appendChild(phone);
   const tdAddr = el('td'); tdAddr.appendChild(addr);
-  const tdQty = el('td'); tdQty.append(qty, size);
+  const tdQty = el('td', 'qty-cell'); tdQty.append(qty, size);
   const tdAd = el('td');
   if (r.ad_title || r.ad_id) {
     tdAd.appendChild(el('span', 'pill ad', '📢 ' + (r.ad_title || ('Ad #' + r.ad_id))));
   } else {
     tdAd.appendChild(el('span', 'muted', '—'));
   }
-  const tdStatus = el('td'); tdStatus.appendChild(sel);
+  const tdStatus = el('td', 'st st-' + (r.status || 'new')); tdStatus.appendChild(sel);
+  sel.addEventListener('change', () => { tdStatus.className = 'st st-' + sel.value; });
   const tdNote = el('td'); tdNote.appendChild(note);
   const tdLast = el('td'); tdLast.appendChild(el('span', 'muted', fmtListTime(r.last_message_at)));
   const tdSave = el('td', 'save-cell');
