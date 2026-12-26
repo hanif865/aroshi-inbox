@@ -89,6 +89,12 @@
           </svg>
           <span class="tl">CRM</span>
         </button>
+        <button data-tab="report" class="tab">
+          <svg class="ti-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m3 16 6-6 4 4 8-8"/><path d="M15 6h6v6"/>
+          </svg>
+          <span class="tl">রিপোর্ট</span>
+        </button>
       </nav>
 
       <div class="topbar-right">
@@ -259,6 +265,21 @@
             </div>
           </div>
         </div>
+      </div>
+    </section>
+
+    <!-- Report (report.js) -->
+    <section id="tab-report" class="tabpane hidden">
+      <div class="channels-page report">
+        <div class="report-head">
+          <h2>রিপোর্ট</h2>
+          <div class="filter-chips" id="reportDays" role="group" aria-label="কত দিনের হিসাব">
+            <button type="button" class="chip active" data-days="7" aria-pressed="true">৭ দিন</button>
+            <button type="button" class="chip" data-days="30" aria-pressed="false">৩০ দিন</button>
+            <button type="button" class="chip" data-days="90" aria-pressed="false">৯০ দিন</button>
+          </div>
+        </div>
+        <div id="reportBody" aria-live="polite"></div>
       </div>
     </section>
 
@@ -730,6 +751,7 @@
   <script src="products.js"></script>
   <script src="comments.js"></script>
   <script src="desk.js"></script>
+  <script src="report.js"></script>
   <script src="app.js"></script>
   <script src="theme-toggle.js"></script>
 </body>

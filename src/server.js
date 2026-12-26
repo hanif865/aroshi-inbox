@@ -61,6 +61,7 @@ import {
   searchConversations,
   setConversationFolder,
   setTapsUntil,
+  closeDatabase,
   productsForPage,
   deleteTiktokAccount,
   getTiktokApp,
@@ -71,6 +72,8 @@ import {
 import { orderNumber, orderTotals } from './catalog.js';
 import { isTap } from './flow.js';
 import { authorizeUrl, connectAccount, handleTiktokEvent, sendTiktokMedia, sendTiktokText, validTiktokSignature } from './tiktok.js';
+import { startBackups } from './backup.js';
+import { buildReport } from './reports.js';
 import { assist, ASSIST_KINDS } from './assistant.js';
 import { orderFormView, submitOrderForm } from './orderForm.js';
 import { PRODUCT_DIR, mimeOfFile, sendProductCards } from './outbound.js';
@@ -717,6 +720,8 @@ app.get('/api/conversations', needAuth, (req, res) => {
   res.json(getConversationsList(req.query.page));
 });
 
+app.get('/api/report', needAuth, (req, res) => res.json(buildReport(req.query.days)));
+
 app.get('/api/search', needAuth, (req, res) => res.json(searchConversations(req.query.q)));
 
 // The chat named in the address, or a 404 that has already been answered.
@@ -1143,4 +1148,17 @@ export const server = app.listen(PORT, () => {
   startNudger();
   startAiRecovery();
   resumeComments();
+  startBackups();
 });
+
+// `docker compose up` stops the old container with SIGTERM: finish writing, then go.
+// Answers still waiting are picked up again after the restart (see recoverUnanswered).
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  process.once(signal, () => {
+    console.log(`[${signal}] shutting down`);
+    const done = () => { closeDatabase(); process.exit(0); };
+    server.close(done);
+    server.closeIdleConnections();
+    setTimeout(done, 4000).unref(); // open live-update streams never end by themselves
+  });
+}

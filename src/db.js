@@ -6,7 +6,7 @@ import path from 'node:path';
 import { stockKey } from './catalog.js';
 import { spokenName } from './persona.js';
 
-const DB_PATH = process.env.DB_PATH || './data/inbox.db';
+export const DB_PATH = process.env.DB_PATH || './data/inbox.db';
 fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
 
 const db = new Database(DB_PATH);
@@ -1459,6 +1459,28 @@ export function setConversationCallAs(convId, callAs) {
 export function setConversationTest(convId, on) {
   db.prepare(`UPDATE conversations SET is_test = ? WHERE id = ?`).run(on ? 1 : 0, String(convId));
 }
+
+// ---- report, backup, shutdown ----
+const REAL_CHAT = `COALESCE(c.channel, 'messenger') <> 'practice' AND COALESCE(c.is_test, 0) = 0`;
+export function getReportRows(since) {
+  const inChats = `FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE m.created_time >= ? AND ${REAL_CHAT}`;
+  const replies = { bot: 0, admin: 0, nudge: 0 };
+  for (const r of db.prepare(`SELECT m.sender_type AS who, COUNT(*) AS n ${inChats} AND m.from_page = 1 GROUP BY m.sender_type`).all(since)) {
+    if (r.who in replies) replies[r.who] = r.n;
+  }
+  const orders = (status, col) => db.prepare(`SELECT o.*, c.page_id FROM chat_orders o JOIN conversations c ON c.id = o.conversation_id
+    WHERE o.status = ? AND o.${col} >= ? AND ${REAL_CHAT}`).all(status, since).map((o) => ({ ...orderRow(o), page_id: o.page_id }));
+  return {
+    customers: db.prepare(`SELECT COUNT(DISTINCT m.conversation_id) AS n ${inChats} AND m.from_page = 0`).get(since).n,
+    replies,
+    confirmed: orders('confirmed', 'confirmed_at'),
+    drafts: orders('draft', 'updated_at'),
+    questions: db.prepare(`SELECT m.conversation_id, c.customer_name, m.created_time, m.text ${inChats}
+      AND m.sender_type = 'system' AND m.text LIKE '❓%' ORDER BY m.created_time DESC LIMIT 30`).all(since),
+  };
+}
+export const copyDatabase = (file) => db.backup(file);
+export const closeDatabase = () => db.close();
 
 // ---- practice chat (inside the inbox, no Facebook involved) ----
 export const PRACTICE_ID = 'practice_chat';

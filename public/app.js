@@ -812,6 +812,8 @@ function switchTab(tab) {
   $('#tab-crm').classList.toggle('hidden', tab !== 'crm');
   $('#tab-products').classList.toggle('hidden', tab !== 'products');
   $('#tab-comments').classList.toggle('hidden', tab !== 'comments');
+  $('#tab-report').classList.toggle('hidden', tab !== 'report');
+  if (tab === 'report') loadReport();
   if (tab === 'orders') loadLeads();
   if (tab === 'pages') { loadWaAccounts(); loadTiktok().catch(() => {}); loadPagesAdmin(); }
   if (tab === 'ai') { loadPages().then(() => loadAiSettings(true)); loadNudgeSettings(); }

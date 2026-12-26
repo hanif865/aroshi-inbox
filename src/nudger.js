@@ -6,12 +6,17 @@ import {
   getNudgeCandidates,
   markNudged,
   getPageById,
+  getConversation,
+  getOpenOrder,
+  shopForPage,
   insertMessageIfNew,
   touchConversationOnSend,
 } from './db.js';
 import { sendTextMessage } from './graph.js';
 import { broadcast } from './events.js';
 import { registerOwnSend } from './ownSends.js';
+import { deliveryCharge, itemsText, money, orderTotals } from './catalog.js';
+import { sendForm } from './outbound.js';
 import { firstName } from './persona.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -32,7 +37,16 @@ function pickTemplate(templatesText) {
   return list[Math.floor(Math.random() * list.length)];
 }
 
-async function runNudgeCycle(s) {
+// Half an order is worth more than a general hello: say what is in it and give the form.
+async function remindOrder(c, order, shop) {
+  const { total } = orderTotals(order, shop);
+  const known = deliveryCharge(shop, order.zone) != null; // the area decides the delivery charge
+  const first = firstName(c.customer_name);
+  const text = `${first ? first + ', ' : ''}আপনার অর্ডারটা এখনো শেষ হয়নি: ${itemsText(order)}${known ? `, ডেলিভারিসহ মোট ${money(total)}` : ''}। নিতে চাইলে বাকিটুকু দিয়ে দিন 🙂`;
+  await sendForm({ ...getConversation(c.id), sent_by: 'nudge' }, text, order);
+}
+
+export async function runNudgeCycle(s) {
   const now = Date.now();
   const minIso = new Date(now - Number(s.min_minutes || 12) * 60000).toISOString();
   const maxIso = new Date(now - Number(s.max_hours || 6) * 3600000).toISOString();
@@ -43,8 +57,14 @@ async function runNudgeCycle(s) {
   for (const c of candidates) {
     const page = getPageById(c.page_id);
     if (!page || !page.token) { markNudged(c.id); continue; }
+    const order = getOpenOrder(c.id);
     const text = nudgeText(pickTemplate(s.templates), c.customer_name);
     try {
+      if (order && order.items.length) {
+        await remindOrder(c, order, shopForPage(c.page_id));
+        sent++;
+        continue; // `finally` still marks it
+      }
       registerOwnSend(c.id, text, 'nudge');
       const result = await sendTextMessage(page, c.customer_id, text);
       const created_time = new Date().toISOString();

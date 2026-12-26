@@ -1,0 +1,126 @@
+// The report tab: what came in, what was sold, where orders stop and what the bot could not
+// answer. Loaded before app.js; it uses app.js helpers only when called.
+const STEP_NAMES = { items: 'পণ্য বাছার আগেই', variant: 'সাইজ বা রং বাছার সময়', qty: 'কয়টা নেবেন, সেখানে', details: 'নাম, ফোন, ঠিকানা দেওয়ার সময়', confirm: 'সব দিয়ে শেষ কনফার্মে' };
+let reportDays = 7;
+
+const shortDay = (date) => new Date(date + 'T12:00:00').toLocaleDateString('bn-BD', { day: 'numeric', month: 'short' });
+const count = (n) => toBnDigits(Number(n).toLocaleString('en-US'));
+
+async function loadReport() {
+  const box = $('#reportBody');
+  if (!box.children.length) box.replaceChildren(el('p', 'muted', 'হিসাব করছি…'));
+  const days = reportDays;
+  try {
+    const res = await api('/api/report?days=' + days);
+    if (!res.ok) throw new Error();
+    const r = await res.json();
+    if (days === reportDays) renderReport(r);
+  } catch {
+    const again = el('button', 'ghost', 'আবার চেষ্টা করুন');
+    again.type = 'button';
+    again.addEventListener('click', loadReport);
+    const p = el('p', 'err', 'হিসাবটা আনা যায়নি। ');
+    p.appendChild(again);
+    box.replaceChildren(p);
+  }
+}
+
+function renderReport(r) {
+  $('#reportBody').replaceChildren(tiles(r), dailyChart(r), rankCard('কোন পণ্য বেশি যাচ্ছে', r.products.map((p) => [p.name, p.pieces, `${count(p.pieces)} পিস`]), 'এই সময়ে চ্যাট থেকে কোনো অর্ডার হয়নি।'),
+    rankCard('অর্ডার কোথায় থেমে আছে', r.unfinished.map((s) => [STEP_NAMES[s.step], s.count, `${count(s.count)} জন`]), 'অর্ধেক করে থেমে থাকা কোনো অর্ডার নেই।'),
+    questionsCard(r.questions));
+}
+
+function tiles(r) {
+  const wrap = el('dl', 'report-tiles');
+  const answered = r.replies.bot + r.replies.admin;
+  const list = [
+    ['বিক্রি', taka(r.sales), r.orders ? `গড়ে ${taka(r.average)} প্রতি অর্ডার` : 'চ্যাট থেকে নেওয়া অর্ডার'],
+    ['অর্ডার', count(r.orders), r.customers ? `${count(Math.round((r.orders / r.customers) * 100))}% ক্রেতা অর্ডার করেছেন` : ''],
+    ['লিখেছেন', `${count(r.customers)} জন`, 'সব চ্যানেল মিলিয়ে'],
+    ['বট উত্তর দিয়েছে', answered ? `${count(Math.round((r.replies.bot / answered) * 100))}%` : '–', `বট ${count(r.replies.bot)}টা, টিম ${count(r.replies.admin)}টা`],
+  ];
+  for (const [name, value, note] of list) {
+    const d = el('div', 'report-tile');
+    d.append(el('dt', null, name), el('dd', 'report-value', value), el('dd', 'report-note', note));
+    wrap.appendChild(d);
+  }
+  return wrap;
+}
+
+function card(title) {
+  const s = el('section', 'channel-section report-card');
+  s.appendChild(el('h3', null, title));
+  return s;
+}
+
+function dailyChart(r) {
+  const s = card('দিনে কয়টা অর্ডার');
+  if (!r.orders) { s.appendChild(el('p', 'muted', 'এই সময়ে চ্যাট থেকে কোনো অর্ডার হয়নি।')); return s; }
+  const top = Math.max(...r.daily.map((d) => d.orders));
+  const say = (d) => `${shortDay(d.date)}: ${count(d.orders)}টা অর্ডার, ${taka(d.sales)}`;
+  const tip = el('p', 'report-tip', say(r.daily.findLast((d) => d.orders)));
+  const plot = el('div', 'report-plot');
+  for (const d of r.daily) {
+    const col = el('button', 'report-col');
+    col.type = 'button';
+    col.setAttribute('aria-label', say(d));
+    const bar = el('span', 'report-bar');
+    bar.style.height = d.orders ? `max(4px, ${(d.orders / top) * 100}%)` : '0';
+    col.appendChild(bar);
+    if (d.orders === top) bar.appendChild(el('span', 'report-top', count(top)));
+    for (const ev of ['pointerenter', 'focus', 'click']) col.addEventListener(ev, () => { tip.textContent = say(d); });
+    plot.appendChild(col);
+  }
+  const axis = el('div', 'report-axis');
+  axis.append(el('span', null, shortDay(r.daily[0].date)), el('span', null, 'আজ'));
+  s.append(tip, plot, axis);
+  return s;
+}
+
+// A ranking: the name, its bar and the number written out.
+function rankCard(title, rows, empty) {
+  const s = card(title);
+  if (!rows.length) { s.appendChild(el('p', 'muted', empty)); return s; }
+  const top = Math.max(...rows.map((x) => x[1]));
+  const list = el('ul', 'report-rank');
+  for (const [name, n, label] of rows) {
+    const li = el('li');
+    const track = el('span', 'report-track');
+    const bar = el('span', 'report-hbar');
+    bar.style.width = (n / top) * 100 + '%';
+    track.appendChild(bar);
+    li.append(el('span', 'report-name', name), el('span', 'report-n', label), track);
+    list.appendChild(li);
+  }
+  s.appendChild(list);
+  return s;
+}
+
+function questionsCard(list) {
+  const s = card('বট যেগুলোর উত্তর জানত না');
+  if (!list.length) { s.appendChild(el('p', 'muted', 'এমন কোনো প্রশ্ন আসেনি।')); return s; }
+  s.appendChild(el('p', 'muted', 'উত্তরগুলো প্রোডাক্টের বিবরণে বা AI বট ট্যাবের দোকানের তথ্যে লিখে দিলে পরের বার বট নিজেই বলবে।'));
+  const ul = el('ul', 'report-questions');
+  for (const q of list) {
+    const b = el('button');
+    b.type = 'button';
+    b.append(el('span', null, q.text || 'প্রশ্নটা চ্যাটে দেখুন'), el('small', 'muted', `${q.name || 'ক্রেতা'}, ${shortDay(q.at.slice(0, 10))}`));
+    b.addEventListener('click', () => { switchTab('inbox'); openThread(q.id); });
+    const li = el('li');
+    li.appendChild(b);
+    ul.appendChild(li);
+  }
+  s.appendChild(ul);
+  return s;
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  $('#reportDays').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-days]');
+    if (!b) return;
+    reportDays = Number(b.dataset.days);
+    for (const c of $('#reportDays').children) { c.classList.toggle('active', c === b); c.setAttribute('aria-pressed', c === b); }
+    loadReport();
+  });
+});
