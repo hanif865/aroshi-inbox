@@ -98,15 +98,24 @@ export async function fetchAllConversationMessages(page, convId, pageSize = 100)
 }
 
 // Send a plain-text message to a customer PSID from a specific page.
-// `options` become tappable quick replies under it (Messenger allows 13 of 20 characters).
+// `options` ({ title, payload, image_url? }) become tappable quick replies under it (Messenger allows 13 of 20 characters).
 export async function sendTextMessage(page, psid, text, options = []) {
   const message = { text };
   if (options.length) {
     message.quick_replies = options.slice(0, 13).map((o) => ({
-      content_type: 'text', title: o.slice(0, 20), payload: 'AI_OPTION',
+      content_type: 'text', title: o.title.slice(0, 20), payload: o.payload || 'AI_OPTION', ...(o.image_url ? { image_url: o.image_url } : {}),
     }));
   }
   return postMessage(page, psid, { messaging_type: 'RESPONSE', message });
+}
+
+// Text with one button that opens a page inside Messenger.
+export async function sendLinkButton(page, psid, { text, title, url }) {
+  const button = { type: 'web_url', title: title.slice(0, 20), url, webview_height_ratio: 'tall' };
+  return postMessage(page, psid, {
+    messaging_type: 'RESPONSE',
+    message: { attachment: { type: 'template', payload: { template_type: 'button', text: text.slice(0, 640), buttons: [button] } } },
+  });
 }
 
 // Product cards side by side. Each: { title, subtitle, image_url?, buttons: [{ title, payload }] }
@@ -117,7 +126,7 @@ export async function sendCardsMessage(page, psid, cards) {
 function cardsPayload(cards) {
   const elements = cards.slice(0, 10).map((c) => ({
     title: c.title.slice(0, 80),
-    subtitle: c.subtitle.slice(0, 80),
+    ...(c.subtitle ? { subtitle: c.subtitle.slice(0, 80) } : {}),
     ...(c.image_url ? { image_url: c.image_url } : {}),
     ...(c.buttons.length ? { buttons: c.buttons.map((b) => ({ type: 'postback', title: b.title.slice(0, 20), payload: b.payload })) } : {}),
   }));

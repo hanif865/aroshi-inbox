@@ -60,7 +60,8 @@ import {
   setMessageReplyTo,
   upsertConversation,
 } from './db.js';
-import { DETAILS_TITLE, WANT_TITLE, orderNumber, orderTotals } from './catalog.js';
+import { orderNumber, orderTotals } from './catalog.js';
+import { isTap } from './flow.js';
 import { PRODUCT_DIR, mimeOfFile } from './outbound.js';
 import { sendTextMessage, sendMediaMessage, fetchConversationMessages, fetchMedia, fetchSubscribedApps, fetchAllConversations, fetchAllConversationMessages } from './graph.js';
 import { syncLeadToCrm, maybeAutoSyncLead, handleSafeCommerceEvent } from './crm.js';
@@ -482,6 +483,15 @@ function validWebhookSignature(req, appSecret) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
+// How a tapped card button reads in the chat.
+function tapText(payload) {
+  const [kind, field, id, value] = payload.slice(3).split(':');
+  const product = getProduct(kind === 'SET' ? id : field);
+  const name = product ? ': ' + product.name : '';
+  if (kind === 'SET') return value + name;
+  return kind === 'WANT' ? 'এটা নিতে চাই' + name : kind === 'MORE' ? 'বিস্তারিত দেখতে চাই' + name : 'আর কী কী আছে?';
+}
+
 async function handleMessengerEvent(page, pageId, ev) {
   const isEcho = !!(ev.message && ev.message.is_echo);
   const psid = isEcho ? (ev.recipient && ev.recipient.id) : (ev.sender && ev.sender.id);
@@ -493,16 +503,20 @@ async function handleMessengerEvent(page, pageId, ev) {
     return;
   }
 
-  // A tap on a product card. Only the payload says which product it was, so the message
-  // is written here; Facebook's own copy has the same id and is then ignored.
-  const tap = /^AI_(WANT|MORE):(\d+)$/.exec((ev.postback && ev.postback.payload) || '');
-  const known = tap && findConversationByCustomer(pageId, psid);
+  // A tap on a card or an option. Only the webhook says what it stands for, so the message
+  // is stored here first; Facebook's own copy has the same id and is then ignored.
+  const payload = String((ev.postback && ev.postback.payload) || (ev.message && ev.message.quick_reply && ev.message.quick_reply.payload) || '');
+  let known = isTap(payload) && findConversationByCustomer(pageId, psid);
+  if (isTap(payload) && !known) {
+    await syncOneConversation(page, psid); // a first contact: this creates the chat
+    known = findConversationByCustomer(pageId, psid);
+  }
   if (known) {
-    const product = getProduct(tap[2]);
     storeMessages(pageId, known.id, [{
-      id: ev.postback.mid || `tap_${psid}_${ev.timestamp}`,
+      id: (ev.postback ? ev.postback.mid : ev.message.mid) || `tap_${psid}_${ev.timestamp}`,
       from: { id: psid },
-      message: `${tap[1] === 'WANT' ? WANT_TITLE : DETAILS_TITLE}${product ? ': ' + product.name : ''}`,
+      message: ev.message ? ev.message.text : tapText(payload),
+      payload,
       created_time: new Date(Number(ev.timestamp) || Date.now()).toISOString(),
     }], { trackUnread: true, emitEvents: true });
   }
@@ -646,7 +660,8 @@ app.post('/api/conversations/:id/send', needAuth, async (req, res) => {
     if (conv.channel === 'practice') {
       const id = 'practice_in_' + Date.now();
       upsertConversation({ ...conv, last_message_at: new Date().toISOString(), last_message_text: text, last_from_page: 0, unread: 0 });
-      storeMessages(conv.page_id, conv.id, [{ id, from: { id: conv.customer_id }, message: text, created_time: new Date().toISOString() }],
+      const payload = isTap(req.body.payload) ? req.body.payload : null;
+      storeMessages(conv.page_id, conv.id, [{ id, from: { id: conv.customer_id }, message: text, payload, created_time: new Date().toISOString() }],
         { emitEvents: true, trackUnread: true });
       return res.json({ ok: true, message: getMessages(conv.id, 5).find((m) => m.mid === id) });
     }

@@ -3,6 +3,7 @@ import Database from 'better-sqlite3';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { stockKey } from './catalog.js';
 import { spokenName } from './persona.js';
 
 const DB_PATH = process.env.DB_PATH || './data/inbox.db';
@@ -238,6 +239,10 @@ ensureColumn('conversations', 'ad_source', 'TEXT');
 ensureColumn('messages', 'page_id', 'TEXT');
 ensureColumn('messages', 'sender_type', 'TEXT'); // customer | bot | admin | nudge | system
 ensureColumn('messages', 'understood', 'TEXT');  // what a voice message says / a picture shows (see media.js)
+ensureColumn('messages', 'payload', 'TEXT');     // what a tapped button stands for (see flow.js)
+ensureColumn('chat_orders', 'form_code', 'TEXT'); // secret part of the order form's address
+ensureColumn('products', 'photo_colors', "TEXT DEFAULT '{}'"); // file -> colour shown in it
+ensureColumn('products', 'stock', "TEXT DEFAULT '{}'");        // "size|colour" -> pieces left; not listed = not counted
 ensureColumn('messages', 'reply_to', 'TEXT');    // mid of the message the customer replied to
 ensureColumn('products', 'related', "TEXT DEFAULT '[]'");        // ids of products that go with this one
 ensureColumn('shop_settings', 'comment_mode', "TEXT DEFAULT 'off'"); // off | review | auto
@@ -493,8 +498,8 @@ export function setAiStatus(convId, status) {
 
 // ---- messages ----
 const _insMsg = db.prepare(`
-INSERT OR IGNORE INTO messages (mid, conversation_id, page_id, from_page, sender_type, text, attachments, created_time)
-VALUES (@mid, @conversation_id, @page_id, @from_page, @sender_type, @text, @attachments, @created_time)
+INSERT OR IGNORE INTO messages (mid, conversation_id, page_id, from_page, sender_type, text, attachments, payload, created_time)
+VALUES (@mid, @conversation_id, @page_id, @from_page, @sender_type, @text, @attachments, @payload, @created_time)
 `);
 export function insertMessageIfNew(m) {
   const info = _insMsg.run({
@@ -505,14 +510,18 @@ export function insertMessageIfNew(m) {
     sender_type: m.sender_type || (m.from_page ? 'admin' : 'customer'),
     text: m.text || '',
     attachments: m.attachments || null,
+    payload: m.payload || null,
     created_time: m.created_time || new Date().toISOString(),
   });
-  return info.changes > 0;
+  // Facebook's own copy of a tap may have come first, without what the button stands for.
+  const added = !info.changes && m.payload
+    && db.prepare(`UPDATE messages SET payload = ? WHERE mid = ? AND conversation_id = ? AND payload IS NULL`).run(m.payload, m.mid, m.conversation_id).changes;
+  return info.changes > 0 || !!added;
 }
 
 const _getMsgs = db.prepare(`
-SELECT mid, conversation_id, page_id, from_page, sender_type, text, attachments, understood, reply_to, created_time FROM (
-  SELECT mid, conversation_id, page_id, from_page, sender_type, text, attachments, understood, reply_to, created_time, rowid AS _rid
+SELECT mid, conversation_id, page_id, from_page, sender_type, text, attachments, understood, payload, reply_to, created_time FROM (
+  SELECT mid, conversation_id, page_id, from_page, sender_type, text, attachments, understood, payload, reply_to, created_time, rowid AS _rid
   FROM messages
   WHERE conversation_id = ?
   ORDER BY created_time DESC, rowid DESC
@@ -1151,6 +1160,7 @@ function productRow(r) {
   if (!r) return null;
   const p = { ...r, in_stock: !!r.in_stock, active: !!r.active };
   for (const k of LIST_COLUMNS) p[k] = safeParse(r[k] || '[]') || [];
+  for (const k of ['photo_colors', 'stock']) p[k] = safeParse(r[k] || '{}') || {};
   return p;
 }
 
@@ -1189,6 +1199,11 @@ export function saveProduct(f = {}) {
     active: f.active === false ? 0 : 1,
     now: new Date().toISOString(),
   };
+  const [sizes, colors, files] = [row.sizes, row.colors, row.files].map((x) => JSON.parse(x));
+  row.photo_colors = JSON.stringify(Object.fromEntries(Object.entries(f.photo_colors || {}).filter(([file, c]) => files.includes(file) && colors.includes(c))));
+  const pairs = new Set((sizes.length ? sizes : ['']).flatMap((s) => (colors.length ? colors : ['']).map((c) => stockKey(s, c))));
+  row.stock = JSON.stringify(Object.fromEntries(Object.entries(f.stock || {}).map(([k, v]) => [k.normalize('NFC'), toNumber(v)])
+    .filter(([k, n]) => pairs.has(k) && Number.isInteger(n) && n >= 0)));
   if (!row.name) throw new Error('প্রোডাক্টের নাম দিন');
   if (!Number.isInteger(row.price) || row.price <= 0) throw new Error('দাম ঠিক সংখ্যায় দিন');
   if (row.video_url && !/^https?:\/\//.test(row.video_url)) throw new Error('ভিডিও লিংক https:// দিয়ে শুরু হতে হবে');
@@ -1196,7 +1211,7 @@ export function saveProduct(f = {}) {
     const info = db.prepare(`
       UPDATE products SET name = @name, code = @code, price = @price, qty_prices = @qty_prices, sizes = @sizes,
         colors = @colors, description = @description, keywords = @keywords, guide = @guide, video_url = @video_url,
-        files = @files, page_ids = @page_ids, related = @related, in_stock = @in_stock, active = @active, updated_at = @now
+        files = @files, page_ids = @page_ids, related = @related, photo_colors = @photo_colors, stock = @stock, in_stock = @in_stock, active = @active, updated_at = @now
       WHERE id = @id
     `).run(row);
     if (!info.changes) throw new Error('প্রোডাক্টটা পাওয়া যায়নি');
@@ -1204,9 +1219,9 @@ export function saveProduct(f = {}) {
   }
   const { lastInsertRowid } = db.prepare(`
     INSERT INTO products (id, name, code, price, qty_prices, sizes, colors, description, keywords, guide, video_url,
-      files, page_ids, related, in_stock, active, created_at, updated_at)
+      files, page_ids, related, photo_colors, stock, in_stock, active, created_at, updated_at)
     VALUES (@id, @name, @code, @price, @qty_prices, @sizes, @colors, @description, @keywords, @guide, @video_url,
-      @files, @page_ids, @related, @in_stock, @active, @now, @now)
+      @files, @page_ids, @related, @photo_colors, @stock, @in_stock, @active, @now, @now)
   `).run(row);
   return getProduct(lastInsertRowid);
 }
@@ -1293,12 +1308,14 @@ export function saveOpenOrder(convId, order, { summary_hash } = {}) {
     summary_hash: summary_hash ?? (cur ? cur.summary_hash : ''), now,
   };
   if (cur) {
+    if (!cur.form_code) db.prepare(`UPDATE chat_orders SET form_code = ? WHERE id = ?`).run(crypto.randomBytes(15).toString('base64url'), cur.id);
     db.prepare(`UPDATE chat_orders SET items = @items, name = @name, phone = @phone, address = @address, zone = @zone,
       note = @note, summary_hash = @summary_hash, updated_at = @now WHERE conversation_id = @conversation_id AND status = 'draft'`).run(row);
   } else {
     closeOpenOrder(convId); // an expired draft may still hold the slot
-    db.prepare(`INSERT INTO chat_orders (conversation_id, items, name, phone, address, zone, note, summary_hash, created_at, updated_at)
-      VALUES (@conversation_id, @items, @name, @phone, @address, @zone, @note, @summary_hash, @now, @now)`).run(row);
+    db.prepare(`INSERT INTO chat_orders (conversation_id, items, name, phone, address, zone, note, summary_hash, form_code, created_at, updated_at)
+      VALUES (@conversation_id, @items, @name, @phone, @address, @zone, @note, @summary_hash, @form_code, @now, @now)`)
+      .run({ ...row, form_code: crypto.randomBytes(15).toString('base64url') });
   }
   return getOpenOrder(convId);
 }

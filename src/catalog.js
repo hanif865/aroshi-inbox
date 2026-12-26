@@ -14,14 +14,26 @@ export const orderNumber = (order) => '#' + (1000 + Number(order.id));
 export const CONFIRM_TITLE = '✅ কনফার্ম করছি';
 export const CHANGE_TITLE = '✏️ বদলাতে চাই';
 export const ZONE_TITLES = ['ঢাকার ভেতরে', 'ঢাকার বাইরে'];
-export const WANT_TITLE = 'এটি নিতে চাই';
-export const DETAILS_TITLE = 'বিস্তারিত';
+export const WANT_TITLE = '🛒 অর্ডার করুন';
+export const DETAILS_TITLE = 'বিস্তারিত দেখুন';
 
-// The customer pressed (or typed) exactly what the confirm button says.
-export function isConfirmText(text) {
+// Which of the offered options a typed text names, emoji and punctuation aside. -1 if none.
+export function findOption(titles, text) {
   const plain = (s) => key(s).replace(/[^\p{L}\p{M}\p{N}\s]/gu, '').replace(/\s+/g, ' ').trim();
-  return plain(text) === plain(CONFIRM_TITLE);
+  const said = plain(text);
+  return said ? titles.findIndex((t) => plain(t) === said) : -1;
 }
+
+// ---- stock per size and colour ----
+// product.stock holds { "L|কালো": 4 } (either part may be empty). A pair that is not
+// listed is not being counted and is always available.
+export const stockKey = (size, color) => `${size || ''}|${color || ''}`;
+export const itemStock = (p, i) => p.stock[stockKey(i.size, i.color)] ?? null;
+const orNone = (list) => (list.length ? list : ['']);
+const sellable = (p, size, color) => p.stock[stockKey(size, color)] !== 0;
+export const availableColors = (p) => p.colors.filter((c) => orNone(p.sizes).some((s) => sellable(p, s, c)));
+export const availableSizes = (p, color = '') => p.sizes.filter((s) => (color ? [color] : orNone(p.colors)).some((c) => sellable(p, s, c)));
+export const hasStock = (p) => p.in_stock && orNone(p.sizes).some((s) => orNone(p.colors).some((c) => sellable(p, s, c)));
 
 // ---- prices ----
 // "2=600, 3=850" -> Map { 2 => 600, 3 => 850 } (total for that many pieces)
@@ -100,17 +112,19 @@ export function mergeOrder(current, wanted, { products, knownPhones = [], custom
 
   const source = wanted.items.length
     ? wanted.items
-    : order.items.map((i) => ({ product: 'P' + i.product_id, qty: i.qty, size: i.size, color: i.color }));
+    : order.items.map((i) => ({ product: 'P' + i.product_id, qty: i.qty, qty_ok: i.qty_ok, size: i.size, color: i.color }));
   order.items = [];
   for (const w of source) {
     const p = byRef.get(w.product);
     if (!p) { problems.push(`"${w.product}" নামে কোনো প্রোডাক্ট ক্যাটালগে নেই`); continue; }
-    if (!p.in_stock) { problems.push(`${p.name} এখন স্টকে নেই, অর্ডারে নেওয়া যাবে না`); continue; }
+    if (!hasStock(p)) { problems.push(`${p.name} এখন স্টকে নেই, অর্ডারে নেওয়া যাবে না`); continue; }
     const item = {
       product_id: p.id, code: p.code, name: p.name, price: p.price, qty_prices: p.qty_prices,
       qty: Math.min(99, Math.max(1, Math.round(Number(w.qty)) || 1)),
+      qty_ok: w.qty_ok ?? true, // false only while the customer has not been asked yet
       size: pick(p.sizes, w.size), color: pick(p.colors, w.color),
     };
+    if (itemStock(p, item) === 0) { problems.push(`${p.name} ${[item.size, item.color].filter(Boolean).join(' ')} এখন শেষ, অন্য সাইজ বা রং বাছতে বলো`); item.size = ''; }
     const same = order.items.find((i) => i.product_id === p.id && i.size === item.size && i.color === item.color);
     if (same) same.qty = Math.min(99, same.qty + item.qty);
     else order.items.push(item);

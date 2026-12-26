@@ -300,14 +300,14 @@ const inPractice = () => state.activeConv === 'practice_chat';
 
 // In the practice chat a button does what it does for a customer; elsewhere it only shows
 // staff what the customer sees.
-function tapButton(label, message) {
+function tapButton(label, message, payload) {
   const b = el('button', null, label);
   b.type = 'button';
   b.disabled = !inPractice();
   b.addEventListener('click', async () => {
     b.disabled = true;
     try {
-      const data = await postJson('/api/conversations/practice_chat/send', { text: message });
+      const data = await postJson('/api/conversations/practice_chat/send', { text: message, payload });
       appendMessagesIncremental([data.message], { forceScrollBottom: true, animateNew: true });
     } catch (e) { alert(e.message); } finally { b.disabled = false; }
   });
@@ -325,7 +325,7 @@ function productCardsNode(att) {
     }
     card.appendChild(el('strong', null, c.title));
     card.appendChild(el('span', null, c.subtitle));
-    for (const b of c.buttons || []) card.appendChild(tapButton(b.title, `${b.title}: ${c.title}`));
+    for (const b of c.buttons || []) card.appendChild(tapButton(b.title, `${b.title}: ${c.title}`, b.payload));
     wrap.appendChild(card);
   }
   return wrap;
@@ -333,7 +333,7 @@ function productCardsNode(att) {
 
 function optionsNode(att) {
   const wrap = el('div', 'chat-options');
-  for (const o of att.options || []) wrap.appendChild(tapButton(o, o));
+  (att.options || []).forEach((o, i) => wrap.appendChild(tapButton(o, o, (att.payloads || [])[i])));
   return wrap;
 }
 

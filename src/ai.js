@@ -23,8 +23,9 @@ import {
 import { broadcast } from './events.js';
 import { classifyConversation, extractPhone, isSystemMessage, priceViolation, unansweredCustomerMessages } from './signals.js';
 import { AGENT_SCHEMA, leadNote, planReply, teamNoteText } from './agent.js';
-import { CHANGE_TITLE, CONFIRM_TITLE, isConfirmText, mergeOrder, missingFields, orderNumber, orderTotals, receiptText, summaryHash, summaryText } from './catalog.js';
-import { noteForTeam, registerWaSenders, sendFile, sendProductCards, sendText, showTyping } from './outbound.js';
+import { missingFields, orderNumber, orderTotals, receiptText, summaryHash, summaryText } from './catalog.js';
+import { applyTaps, readTaps, summaryOptions } from './flow.js';
+import { hasButtons, noteForTeam, registerWaSenders, sendChoices, sendFile, sendForm, sendProductCards, sendSlides, sendText, showTyping } from './outbound.js';
 import { syncLeadToCrm } from './crm.js';
 import { generateAiText } from './llm.js';
 import { addressOnce, personaText, withoutAddress } from './persona.js';
@@ -94,7 +95,9 @@ export function aiForChannel(channelId) {
   };
 }
 
-function shouldAiReply(conv) {
+// A tap answers itself, so it still works while a staff member has the chat: only the
+// bot's own talking is on hold then.
+function shouldAiReply(conv, { tapped = false } = {}) {
   if (!conv || !conv.customer_id) return { ok: false, reason: 'no_conv' };
   const settings = getAiSettingsRaw();
   const practice = conv.channel === 'practice'; // works even while the bot is off
@@ -104,7 +107,7 @@ function shouldAiReply(conv) {
   if (!chCfg || (!chCfg.enabled && !practice)) return { ok: false, reason: 'channel_off' };
 
   if (conv.ai_paused) return { ok: false, reason: 'conv_paused' };
-  if (conv.ai_paused_until && new Date(conv.ai_paused_until).getTime() > Date.now()) {
+  if (!tapped && conv.ai_paused_until && new Date(conv.ai_paused_until).getTime() > Date.now()) {
     return { ok: false, reason: conv.ai_status === 'complaint_handoff' ? 'complaint_handoff' : 'handover_active' };
   }
 
@@ -365,7 +368,8 @@ export async function testAiReply({ message, provider, model, channel_id, system
 
 export function scheduleAiReply(convId) {
   const conv = getConversation(convId);
-  const check = shouldAiReply(conv);
+  const tapped = onlyTaps(conv);
+  const check = shouldAiReply(conv, { tapped });
   if (!check.ok) { recordAiStatus(convId, check.reason); return; }
 
   cancelPendingAi(convId);
@@ -374,7 +378,7 @@ export function scheduleAiReply(convId) {
   // incoming message reschedules this timer, so 2-3 quick messages get one combined reply.
   const lead = getLeadByConversation(convId);
   const recent = realHistory(convId, 20);
-  const delayMs = conv.channel === 'practice' ? 1500 : delayMsForTier(replyTier(conv, lead, recent), check.settings);
+  const delayMs = tapped ? TAP_DELAY_MS : conv.channel === 'practice' ? 1500 : delayMsForTier(replyTier(conv, lead, recent), check.settings);
   const timer = setTimeout(() => {
     pendingTimers.delete(convId);
     runAiReplyForConversation(convId).catch((e) => {
@@ -383,6 +387,15 @@ export function scheduleAiReply(convId) {
   }, delayMs);
   pendingTimers.set(convId, timer);
   recordAiStatus(convId, 'waiting');
+}
+
+// Just long enough to gather a double tap or the same event delivered twice.
+const TAP_DELAY_MS = 400;
+
+function onlyTaps(conv) {
+  if (!conv || !usesAgent(conv)) return false;
+  const { taps, rest } = readTaps(historyToAnswer(conv.id), { numbered: !hasButtons(conv) });
+  return taps.length > 0 && !rest.length;
 }
 
 // History to answer from. A customer message can carry an earlier timestamp than our
@@ -424,16 +437,21 @@ const TYPING_MS_PER_CHAR = Number(process.env.TYPING_MS_PER_CHAR ?? 25);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Returns the status to record for this run.
-async function runAgent({ conv, check, lead, history, repliedMeanwhile }) {
+async function runAgent({ conv, check, lead, history, taps, repliedMeanwhile }) {
   const convId = conv.id;
   const shop = shopForPage(conv.page_id);
   const products = productsForPage(conv.page_id);
+  const confirmed = getLastConfirmedOrder(convId);
+  if (taps.length) { // tapped and wrote: the taps count, the model answers what was written
+    const { order } = applyTaps(taps, { conv, lead, shop, products, draft: getOpenOrder(convId), confirmed });
+    if (order) saveOpenOrder(convId, order);
+  }
   const draft = getOpenOrder(convId);
   const customerTexts = history.filter((m) => !m.from_page).map((m) => m.text || '');
   const ctx = {
     conv, lead, shop, products, draft, history,
     note: check.systemPrompt,
-    confirmed: getLastConfirmedOrder(convId),
+    confirmed,
     crmStage: crmStatusText(lead && lead.crm_status),
     knownPhones: [...customerTexts, lead && lead.phone, draft && draft.phone, conv.channel === 'whatsapp' ? conv.customer_id : '']
       .map((t) => extractPhone(t || '')).filter(Boolean),
@@ -443,16 +461,7 @@ async function runAgent({ conv, check, lead, history, repliedMeanwhile }) {
   showTyping(conv);
   const startedAt = Date.now();
 
-  // The confirm button needs no model: it means exactly the summary that was shown.
-  let plan = null;
-  const pending = unansweredCustomerMessages(history);
-  if (draft && pending.length && pending.every((m) => isConfirmText(m.text))) {
-    const { order, problems } = mergeOrder(draft, { items: [] }, { products });
-    if (!problems.length && !missingFields(order, shop, products).length && summaryHash(order, shop) === draft.summary_hash) {
-      plan = { text: '', cards: [], media: null, options: [], order, effect: 'confirm' };
-    }
-  }
-  plan ||= await planReply(ctx, {
+  const plan = await planReply(ctx, {
     generate: (systemPrompt, messages, temperature) => generateAiText({
       provider: check.provider, apiKey: check.apiKey, model: check.model, systemPrompt, messages, temperature, schema: AGENT_SCHEMA,
     }),
@@ -487,6 +496,33 @@ async function runAgent({ conv, check, lead, history, repliedMeanwhile }) {
   return carryOut(freshConv, plan, shop, products);
 }
 
+const DETAIL_FIELDS = ['name', 'phone', 'address', 'zone'];
+const formShown = (convId) => realHistory(convId, 8).some((m) => m.from_page && (m.attachments || []).some((a) => a.type === 'order_form'));
+
+// Answers taps without a model: the next step follows from the order itself.
+async function runTaps({ conv, lead, taps }) {
+  const shop = shopForPage(conv.page_id);
+  const products = productsForPage(conv.page_id);
+  showTyping(conv);
+  const { order, effect, say } = applyTaps(taps, {
+    conv, lead, shop, products, draft: getOpenOrder(conv.id), confirmed: getLastConfirmedOrder(conv.id),
+  });
+  if (effect === 'confirm' || effect === 'summary') {
+    return carryOut(conv, { text: '', cards: [], media: null, options: [], order, effect }, shop, products);
+  }
+  if (effect === 'cancel') closeOpenOrder(conv.id);
+  const saved = order && saveOpenOrder(conv.id, order);
+  for (const m of say) {
+    if (m.products) { if (m.products.length) await sendProductCards(conv, m.products); }
+    else if (m.slides) await sendSlides(conv, m.slides);
+    else if (m.form && saved) await sendForm(conv, m.text, saved);
+    else if (m.product) await sendChoices(conv, m.text, m.options, m.product);
+    else await sendText(conv, m.text, m.options);
+  }
+  broadcast('lead', { conversation_id: conv.id });
+  return 'replied';
+}
+
 async function carryOut(conv, plan, shop, products) {
   const convId = conv.id;
   if (plan.callAs && plan.callAs !== conv.call_as) setConversationCallAs(convId, plan.callAs);
@@ -496,7 +532,10 @@ async function carryOut(conv, plan, shop, products) {
 
   const summary = plan.effect === 'summary';
   const text = [plan.text, summary && summaryText(plan.order, shop)].filter(Boolean).join('\n\n');
-  const options = summary ? [CONFIRM_TITLE, CHANGE_TITLE] : plan.options;
+  const options = summary ? summaryOptions() : plan.options;
+  // Only the delivery details are left to give: the form goes along, once.
+  const left = plan.order && !plan.effect ? missingFields(plan.order, shop, products) : [];
+  const form = !options.length && left.length > 0 && left.every((f) => DETAIL_FIELDS.includes(f)) && !formShown(convId);
   const extras = async () => {
     try {
       if (plan.media) await sendProductMedia(conv, plan.media);
@@ -507,7 +546,8 @@ async function carryOut(conv, plan, shop, products) {
     }
   };
   // Tap-to-answer options disappear once anything follows them, so they go last.
-  if (options.length) { await extras(); await sendText(conv, text, options); }
+  if (form) { await extras(); await sendForm(conv, text, getOpenOrder(convId)); }
+  else if (options.length) { await extras(); await sendText(conv, text, options); }
   else { await sendText(conv, text); await extras(); }
   if (summary) saveOpenOrder(convId, plan.order, { summary_hash: summaryHash(plan.order, shop) });
   broadcast('lead', { conversation_id: convId });
@@ -564,7 +604,7 @@ async function runAiReplyForConversation(convId) {
   inFlight.add(convId);
   try {
     const conv = getConversation(convId);
-    const check = shouldAiReply(conv);
+    const check = shouldAiReply(conv, { tapped: onlyTaps(conv) });
     if (!check.ok) { recordAiStatus(convId, check.reason); return; }
 
     let history = historyToAnswer(convId);
@@ -581,6 +621,15 @@ async function runAiReplyForConversation(convId) {
     }
     const read = new Set(history.map((m) => m.mid));
     const repliedMeanwhile = () => realHistory(convId, 10).some((m) => m.from_page && !read.has(m.mid));
+
+    const { taps, rest } = usesAgent(conv) ? readTaps(history, { numbered: !hasButtons(conv) }) : { taps: [], rest: [] };
+    if (taps.length && !rest.length) {
+      answered.set(convId, read); // before sending: a failed send must not repeat the taps
+      const status = await runTaps({ conv, lead: getLeadByConversation(convId), taps });
+      errorTries.delete(convId);
+      recordAiStatus(convId, status);
+      return;
+    }
 
     const chatMessages = history
       .map((m) => {
@@ -617,7 +666,7 @@ async function runAiReplyForConversation(convId) {
     }
 
     if (usesAgent(conv)) {
-      const status = await runAgent({ conv, check, lead, history, repliedMeanwhile });
+      const status = await runAgent({ conv, check, lead, history, taps, repliedMeanwhile });
       if (['replied', 'agent_unsure', 'complaint_handoff'].includes(status)) {
         answered.set(convId, read);
         errorTries.delete(convId);

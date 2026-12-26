@@ -55,6 +55,7 @@ export function storeMessages(pageId, convId, msgs, opts = {}) {
       sender_type: senderType,
       text,
       attachments: atts ? JSON.stringify(atts) : null,
+      payload: fromPage ? null : m.payload,
       created_time: m.created_time,
     });
     if (inserted) {

@@ -33,9 +33,10 @@ globalThis.fetch = async (url, opt = {}) => {
   }
   if (String(url).includes('safecommerce')) { crm.push(body); return json({ ok: true, orderId: 'sc' + ++n }); }
   if (body.sender_action) { actions.push(body.sender_action); return json({}); }
-  const cards = body.message.attachment && body.message.attachment.payload.elements;
+  const tpl = (body.message.attachment || {}).payload || {};
+  const cards = tpl.elements;
   if (cards && failCards) return json({ error: { message: 'bad image' } }, 400);
-  sent.push({ to: body.recipient.id, text: body.message.text, options: (body.message.quick_replies || []).map((q) => q.title), cards });
+  sent.push({ to: body.recipient.id, text: body.message.text || tpl.text, form: tpl.text && tpl.buttons[0].url, options: (body.message.quick_replies || []).map((q) => q.title), cards });
   return json({ message_id: 'm' + ++n });
 };
 const BLANK = {

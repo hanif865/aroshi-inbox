@@ -3,10 +3,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getPageById, getShopSettings, incrementLocalUnread, insertMessageIfNew, touchConversationOnSend } from './db.js';
-import { sendCardsMessage, sendMediaMessage, sendSenderAction, sendTextMessage } from './graph.js';
+import { sendCardsMessage, sendLinkButton, sendMediaMessage, sendSenderAction, sendTextMessage } from './graph.js';
 import { broadcast } from './events.js';
 import { registerOwnSend } from './ownSends.js';
-import { DETAILS_TITLE, WANT_TITLE, bn, priceText } from './catalog.js';
+import { DETAILS_TITLE, WANT_TITLE, availableSizes, bn, priceText } from './catalog.js';
 
 export const PRODUCT_DIR = path.join(path.dirname(path.resolve(process.env.DB_PATH || './data/inbox.db')), 'uploads', 'products');
 export const UPLOAD_DIR = path.dirname(PRODUCT_DIR);
@@ -62,15 +62,44 @@ async function deliver(conv, { text = '', whatsapp, messenger }) {
   return whatsapp();
 }
 
-// Text, with optional tap-to-answer options (written out on WhatsApp, which has none).
+// Channels without buttons get their choices as a numbered list instead.
+export const hasButtons = (conv) => conv.channel !== 'whatsapp';
+const MAX_QUICK_REPLIES = 13;
+
+// Text, with optional tap-to-answer options: { title, payload } (see flow.js).
 export async function sendText(conv, text, options = []) {
-  const full = options.length && conv.channel === 'whatsapp' ? `${text}\n\n👉 ${options.join('  /  ')}` : text;
+  const list = options.map((o, i) => `${bn(i + 1)}. ${o.title}`).join('\n');
+  const written = options.length && (!hasButtons(conv) || options.length > MAX_QUICK_REPLIES);
+  const full = written ? `${text}\n\n${list}` : text;
   const result = await deliver(conv, {
     text: full,
     whatsapp: () => wa.text(conv.page_id, conv.customer_id, full),
     messenger: (page) => sendTextMessage(page, conv.customer_id, full, options),
   });
-  record(conv, result, { text: full, attachments: options.length ? [{ type: 'options', options }] : null });
+  record(conv, result, { text: full, attachments: options.length ? [{ type: 'options', ...stored(options) }] : null });
+}
+const stored = (options) => ({ options: options.map((o) => o.title), payloads: options.map((o) => o.payload || '') });
+
+// The order form's address for this chat, '' while the shop has no public address.
+function formUrl(conv, order) {
+  if (conv.channel === 'practice') return '/o/' + order.form_code;
+  const base = getShopSettings().public_url;
+  return base ? `${base}/o/${order.form_code}` : '';
+}
+const FORM_TITLE = '📝 ঠিকানা দিন';
+
+// Asks for the delivery details: a button that opens the form inside Messenger, or a link.
+// Without a public address the text alone still works, the customer simply writes back.
+export async function sendForm(conv, text, order) {
+  const url = formUrl(conv, order);
+  if (!url) return sendText(conv, text);
+  const full = hasButtons(conv) ? text : `${text}\n${url}`;
+  const result = await deliver(conv, {
+    text: full,
+    whatsapp: () => wa.text(conv.page_id, conv.customer_id, full),
+    messenger: (page) => sendLinkButton(page, conv.customer_id, { text, title: FORM_TITLE, url }),
+  });
+  record(conv, result, { text: full, attachments: [{ type: 'order_form', title: FORM_TITLE, url }] });
 }
 
 export async function sendFile(conv, file, { caption = '', product } = {}) {
@@ -97,7 +126,7 @@ export const priceList = (products) => products.map((p, i) => `${bn(i + 1)}. ${p
 export const cardsOf = (products) => products.map((p) => ({
   ref: p.id,
   title: p.name,
-  subtitle: priceText(p) + (p.sizes.length ? ` · সাইজ ${p.sizes.join(', ')}` : ''),
+  subtitle: priceText(p) + (p.sizes.length ? ` · সাইজ ${availableSizes(p).join(', ')}` : ''),
   image: firstPhoto(p) ? productFileUrl(firstPhoto(p)) : '',
   buttons: [
     { title: WANT_TITLE, payload: 'AI_WANT:' + p.id },
@@ -111,16 +140,49 @@ export function publicCards(cards) {
 }
 
 export async function sendProductCards(conv, products) {
-  // WhatsApp has no cards: one photo per product with the details as its caption.
-  if (conv.channel === 'whatsapp') {
+  // Without cards: one photo per product with the details as its caption, then a list to
+  // choose from.
+  if (!hasButtons(conv)) {
     for (const p of products) {
       const caption = `*${p.name}*\n${priceText(p)}`;
       if (firstPhoto(p)) await sendFile(conv, firstPhoto(p), { caption, product: p });
       else await sendText(conv, caption);
     }
+    const want = products.map((p) => ({ title: p.name, payload: 'AI_WANT:' + p.id }));
+    return sendText(conv, 'কোনটা নিতে চান? নম্বরটা লিখলেই হবে।', want);
+  }
+  return sendCards(conv, cardsOf(products), { fallback: priceList(products) });
+}
+
+// The pictures of one product as slides.
+export async function sendSlides(conv, product) {
+  const photos = product.files.filter((f) => !f.endsWith('.mp4')).slice(0, 10);
+  if (!hasButtons(conv)) {
+    for (const f of photos.slice(0, 4)) await sendFile(conv, f, { product });
     return;
   }
-  const cards = cardsOf(products);
+  const [card] = cardsOf([product]);
+  const cards = photos.map((f) => ({
+    ...card, title: [product.name, product.photo_colors[f]].filter(Boolean).join(' — '), image: productFileUrl(f), buttons: [card.buttons[0]],
+  }));
+  return sendCards(conv, cards, { fallback: '' });
+}
+
+// A question whose answers have pictures (colours): one card per answer. Falls back to
+// ordinary options when a picture is missing or there are more than fit side by side.
+export async function sendChoices(conv, text, options, product) {
+  const pictures = options.length > 1 && options.length <= 10 && options.every((o) => o.file)
+    && hasButtons(conv) && (conv.channel === 'practice' || getShopSettings().public_url);
+  if (!pictures) return sendText(conv, text, options);
+  const cards = options.map((o) => ({
+    ref: product.id, title: o.title, subtitle: text, image: productFileUrl(o.file),
+    buttons: [{ title: 'এই রংটা নেব', payload: o.payload }],
+  }));
+  return sendCards(conv, cards, { fallback: text, options });
+}
+
+// `fallback` and `options` are what goes out as plain text if Facebook refuses the cards.
+async function sendCards(conv, cards, { fallback, options = [] }) {
   let result;
   try {
     result = await deliver(conv, {
@@ -129,9 +191,9 @@ export async function sendProductCards(conv, products) {
   } catch (e) {
     // Facebook refused the cards: the customer still gets every name and price.
     console.error(`[ai:${conv.id}] product cards failed, sending text:`, e.message);
-    return sendText(conv, priceList(products));
+    return fallback ? sendText(conv, fallback, options) : null;
   }
-  record(conv, result, { attachments: [{ type: 'product_cards', cards }], preview: '[প্রোডাক্ট কার্ড]' });
+  record(conv, result, { attachments: [{ type: 'product_cards', cards, ...(options.length ? stored(options) : {}) }], preview: '[প্রোডাক্ট কার্ড]' });
 }
 
 // "Seen", then the typing dots. Cosmetic, so a failure never stops the reply.
