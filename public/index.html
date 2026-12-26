@@ -122,6 +122,7 @@
               <button type="button" class="chip" data-filter="phone">ফোন আছে</button>
               <button type="button" class="chip chip-wa" data-filter="whatsapp">WhatsApp</button>
               <button type="button" class="chip chip-fb" data-filter="messenger">Messenger</button>
+              <button type="button" class="chip" data-filter="tiktok">TikTok</button>
             </div>
           </div>
           <div class="conv-list" id="convList"></div>
@@ -190,6 +191,35 @@
           </div>
           <div id="waFormErr" class="err"></div>
           <div id="waList" class="wa-grid"></div>
+        </div>
+
+        <!-- TikTok direct messages -->
+        <div class="channel-section">
+          <div class="channel-section-head">
+            <div>
+              <h2>⚫ TikTok মেসেজ</h2>
+              <p class="muted">TikTok Business অ্যাকাউন্টের ইনবক্সের মেসেজ এখানে আসবে, বটও উত্তর দেবে।</p>
+            </div>
+            <a id="ttConnect" class="btn-primary tt-connect hidden" href="/api/tiktok/connect">+ TikTok অ্যাকাউন্ট যুক্ত করুন</a>
+          </div>
+          <div id="ttList" class="wa-grid"></div>
+          <details class="pr-stock">
+            <summary>TikTok অ্যাপের সেটিংস</summary>
+            <ol class="tt-steps">
+              <li>TikTok অ্যাকাউন্টটা Business অ্যাকাউন্ট হতে হবে।</li>
+              <li><a href="https://business-api.tiktok.com/portal" target="_blank" rel="noopener noreferrer">TikTok API for Business</a>-এ ডেভেলপার অ্যাপ খুলুন আর Business Messaging-এর অনুমতির আবেদন করুন। অনুমতি দেয় TikTok, তাই কয়েক দিন লাগতে পারে।</li>
+              <li>অ্যাপের Redirect URL-এ এটা দিন: <code id="ttRedirect"></code></li>
+              <li>Webhook নিজে থেকে বসে যাবে। হাতে দিতে হলে: <code id="ttHook"></code></li>
+              <li>অ্যাপের App ID আর Secret নিচে সেভ করুন, তারপর উপরের বাটনে অ্যাকাউন্ট যুক্ত করুন।</li>
+            </ol>
+            <form id="ttForm" class="ai-form">
+              <div class="ai-grid-2">
+                <div class="ai-field"><label for="tt-app">App ID</label><input id="tt-app" type="text" autocomplete="off" required /></div>
+                <div class="ai-field"><label for="tt-secret">App Secret</label><input id="tt-secret" type="password" autocomplete="off" /></div>
+              </div>
+              <div class="ai-form-actions"><button type="submit" class="btn-primary">সেভ করুন</button><span id="ttErr" class="err" role="alert"></span></div>
+            </form>
+          </details>
         </div>
 
         <!-- Facebook Messenger Pages Section -->

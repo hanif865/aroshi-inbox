@@ -329,7 +329,7 @@ function buildSystemInstruction(basePrompt, conv, orderCtxText) {
     if (conv.customer_name && conv.customer_name !== 'Unknown') {
       ctx.push(`নাম: ${conv.customer_name}`);
     }
-    if (conv.channel) ctx.push(`চ্যানেল: ${conv.channel === 'whatsapp' ? 'WhatsApp' : 'Facebook Messenger'}`);
+    if (conv.channel) ctx.push(`চ্যানেল: ${{ whatsapp: 'WhatsApp', tiktok: 'TikTok' }[conv.channel] || 'Facebook Messenger'}`);
     if (conv.ad_title || conv.ad_id) {
       ctx.push(`কাস্টমার এই অ্যাড দেখে নক করেছে: ${conv.ad_title || ''}${conv.ad_id ? ` (Ad ID: ${conv.ad_id})` : ''}`);
     }

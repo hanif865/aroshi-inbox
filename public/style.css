@@ -579,6 +579,12 @@ input:focus, select:focus, textarea:focus {
 }
 .ch-dot.wa { background: #25d366; }
 .ch-dot.fb { background: #0084ff; }
+.ch-dot.tt { background: #111; }
+.pill.tt { background: rgba(0, 0, 0, 0.07); color: var(--text); border-color: var(--line); }
+.tt-connect { text-decoration: none; display: inline-flex; align-items: center; }
+.tt-connect.hidden { display: none; }
+.tt-steps { margin: 10px 0 14px; padding-left: 20px; font-size: 14px; line-height: 1.7; }
+.tt-steps code { overflow-wrap: anywhere; }
 .pill.status {
   background: #fff7e6;
   color: #b45309;

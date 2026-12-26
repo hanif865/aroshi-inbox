@@ -58,10 +58,15 @@ import {
   listComments,
   quotePreview,
   setMessageReplyTo,
+  deleteTiktokAccount,
+  getTiktokApp,
+  listTiktokAccounts,
+  saveTiktokApp,
   upsertConversation,
 } from './db.js';
 import { orderNumber, orderTotals } from './catalog.js';
 import { isTap } from './flow.js';
+import { authorizeUrl, connectAccount, handleTiktokEvent, sendTiktokMedia, sendTiktokText, validTiktokSignature } from './tiktok.js';
 import { orderFormView, submitOrderForm } from './orderForm.js';
 import { PRODUCT_DIR, mimeOfFile } from './outbound.js';
 import { sendTextMessage, sendMediaMessage, fetchConversationMessages, fetchMedia, fetchSubscribedApps, fetchAllConversations, fetchAllConversationMessages } from './graph.js';
@@ -129,7 +134,8 @@ app.get('/api/me', (req, res) => res.json({ authed: authed(req) }));
 app.get('/api/pages', needAuth, (req, res) => {
   const fb = listPagesPublic(true).map((p) => ({ id: p.id, name: p.name, channel: 'messenger' }));
   const wa = listActiveWaAccounts().map((w) => ({ id: w.id, name: w.name || w.phone || w.id, channel: 'whatsapp', phone: w.phone || '' }));
-  res.json([...fb, ...wa]);
+  const tt = listTiktokAccounts().map((t) => ({ id: t.id, name: t.name, channel: 'tiktok' }));
+  res.json([...fb, ...wa, ...tt]);
 });
 // management list — all Messenger pages, token masked
 app.get('/api/pages/all', needAuth, (req, res) => res.json(listPagesPublic(false)));
@@ -633,6 +639,48 @@ async function processMessengerWebhook(body) {
   }
 }
 
+// ---- TikTok ----
+const publicBase = (req) => getShopSettings().public_url || `${req.protocol}://${req.get('host')}`;
+const tiktokLogins = new Map(); // state -> time; each login attempt is good once, for ten minutes
+
+app.get('/api/tiktok', needAuth, (req, res) => {
+  const { app_id, app_secret } = getTiktokApp();
+  const base = publicBase(req);
+  res.json({ app_id, has_secret: !!app_secret, accounts: listTiktokAccounts(), redirect_url: base + '/api/tiktok/callback', webhook_url: base + '/api/webhook/tiktok' });
+});
+app.post('/api/tiktok/app', needAuth, (req, res) => {
+  saveTiktokApp(req.body || {});
+  res.json({ ok: true, has_secret: !!getTiktokApp().app_secret });
+});
+app.get('/api/tiktok/connect', needAuth, (req, res) => {
+  const { app_id, app_secret } = getTiktokApp();
+  if (!app_id || !app_secret) return res.status(400).send('আগে TikTok App ID আর Secret সেভ করুন।');
+  for (const [s, at] of tiktokLogins) if (Date.now() - at > 10 * 60_000) tiktokLogins.delete(s);
+  const state = crypto.randomBytes(18).toString('base64url');
+  tiktokLogins.set(state, Date.now());
+  res.redirect(authorizeUrl(publicBase(req) + '/api/tiktok/callback', state));
+});
+app.get('/api/tiktok/callback', needAuth, async (req, res) => {
+  const at = tiktokLogins.get(String(req.query.state || ''));
+  tiktokLogins.delete(String(req.query.state || ''));
+  const code = String(req.query.code || req.query.auth_code || '');
+  if (!at || Date.now() - at > 10 * 60_000 || !code) return res.status(400).send('TikTok লগইনটা সম্পূর্ণ হয়নি। চ্যানেল ট্যাব থেকে আবার শুরু করুন।');
+  try {
+    await connectAccount(code, publicBase(req));
+    res.redirect('/?tab=pages');
+  } catch (e) {
+    console.error('[tiktok] connect:', e.message);
+    res.status(502).type('text/plain').send(`TikTok যুক্ত করা যায়নি: ${e.message}`);
+  }
+});
+app.delete('/api/tiktok/:id', needAuth, (req, res) => { deleteTiktokAccount(req.params.id); res.json({ ok: true }); });
+
+app.post('/api/webhook/tiktok', (req, res) => {
+  if (!validTiktokSignature(req.headers['tiktok-signature'], req.rawBody)) return res.status(403).json({ error: 'bad signature' });
+  res.json({ ok: true });
+  handleTiktokEvent(req.body || {}).catch((e) => console.error('[tiktok] event:', e.message));
+});
+
 app.post('/api/webhook/messenger', (req, res) => {
   const { appSecret } = getWebhookConfig();
   if (appSecret && !validWebhookSignature(req, appSecret)) {
@@ -692,6 +740,8 @@ app.post('/api/conversations/:id/send', needAuth, async (req, res) => {
     let result;
     if (conv.channel === 'whatsapp') {
       result = await sendWaText(conv.page_id, conv.customer_id, text);
+    } else if (conv.channel === 'tiktok') {
+      result = await sendTiktokText(conv.page_id, conv.customer_id, text);
     } else {
       const page = getPageById(conv.page_id);
       if (!page) return res.status(400).json({ error: 'এই পেজের টোকেন কনফিগার করা নেই' });
@@ -764,6 +814,8 @@ app.post(
           filename: rawName,
           mimeType,
         });
+      } else if (conv.channel === 'tiktok') {
+        result = await sendTiktokMedia(conv.page_id, conv.customer_id, { buffer: buf, filename: baseSafe + ext, mimeType });
       } else {
         const page = getPageById(conv.page_id);
         if (!page) return res.status(400).json({ error: 'এই পেজের টোকেন কনফিগার করা নেই' });

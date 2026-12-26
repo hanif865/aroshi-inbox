@@ -16,9 +16,11 @@ const MIME = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'im
 export const mimeOfFile = (file) => MIME[file.split('.').pop()] || 'application/octet-stream';
 export const productFileUrl = (file) => '/pub/products/' + file;
 
-// Registered by whatsapp.js at startup to avoid circular imports: { text, media, typing }
-let wa = {};
-export function registerWaSenders(senders) { wa = senders; }
+// Channels other than Messenger register how they send, { text, media, typing }, when they
+// load; importing them here would go round in a circle.
+const channels = new Map();
+export const registerChannel = (name, senders) => channels.set(name, senders);
+export const registerWaSenders = (senders) => registerChannel('whatsapp', senders);
 
 let seq = 0;
 const localId = (prefix) => `${prefix}_${Date.now()}_${++seq}`;
@@ -54,16 +56,17 @@ function record(conv, result, { text = '', attachments = null, preview = text })
 }
 
 // Routes one send by channel. The practice chat has nobody on the other side.
-async function deliver(conv, { text = '', whatsapp, messenger }) {
+async function deliver(conv, { text = '', direct, messenger }) {
   if (conv.channel === 'practice') return { message_id: localId('practice') };
   registerOwnSend(conv.id, text, 'bot');
-  if (conv.channel !== 'whatsapp') return messenger(pageOf(conv));
-  if (!wa.text) throw new Error('WhatsApp sender not registered');
-  return whatsapp();
+  if (hasButtons(conv)) return messenger(pageOf(conv));
+  const via = channels.get(conv.channel);
+  if (!via) throw new Error(`${conv.channel} sender not registered`);
+  return direct(via);
 }
 
 // Channels without buttons get their choices as a numbered list instead.
-export const hasButtons = (conv) => conv.channel !== 'whatsapp';
+export const hasButtons = (conv) => !['whatsapp', 'tiktok'].includes(conv.channel);
 const MAX_QUICK_REPLIES = 13;
 
 // Text, with optional tap-to-answer options: { title, payload } (see flow.js).
@@ -73,7 +76,7 @@ export async function sendText(conv, text, options = []) {
   const full = written ? `${text}\n\n${list}` : text;
   const result = await deliver(conv, {
     text: full,
-    whatsapp: () => wa.text(conv.page_id, conv.customer_id, full),
+    direct: (via) => via.text(conv.page_id, conv.customer_id, full),
     messenger: (page) => sendTextMessage(page, conv.customer_id, full, options),
   });
   record(conv, result, { text: full, attachments: options.length ? [{ type: 'options', ...stored(options) }] : null });
@@ -96,7 +99,7 @@ export async function sendForm(conv, text, order) {
   const full = hasButtons(conv) ? text : `${text}\n${url}`;
   const result = await deliver(conv, {
     text: full,
-    whatsapp: () => wa.text(conv.page_id, conv.customer_id, full),
+    direct: (via) => via.text(conv.page_id, conv.customer_id, full),
     messenger: (page) => sendLinkButton(page, conv.customer_id, { text, title: FORM_TITLE, url }),
   });
   record(conv, result, { text: full, attachments: [{ type: 'order_form', title: FORM_TITLE, url }] });
@@ -104,16 +107,21 @@ export async function sendForm(conv, text, order) {
 
 export async function sendFile(conv, file, { caption = '', product } = {}) {
   const mimeType = mimeOfFile(file);
+  // TikTok takes pictures only: a video goes out as a link.
+  if (conv.channel === 'tiktok' && mimeType.startsWith('video/')) {
+    const base = getShopSettings().public_url;
+    return base ? sendText(conv, '🎬 ' + base + productFileUrl(file)) : null;
+  }
   const buffer = fs.readFileSync(path.join(PRODUCT_DIR, path.basename(file)));
   const result = await deliver(conv, {
-    text: conv.channel === 'whatsapp' ? caption : '',
-    whatsapp: () => wa.media(conv.page_id, conv.customer_id, { buffer, filename: file, mimeType, caption }),
+    text: hasButtons(conv) ? '' : caption,
+    direct: (via) => via.media(conv.page_id, conv.customer_id, { buffer, filename: file, mimeType, caption }),
     messenger: (page) => sendMediaMessage(page, conv.customer_id, { buffer, filename: file, mimeType }),
   });
   const url = productFileUrl(file);
   const isVideo = mimeType.startsWith('video/');
   record(conv, result, {
-    text: conv.channel === 'whatsapp' ? caption : '',
+    text: hasButtons(conv) ? '' : caption,
     attachments: [{ mime_type: mimeType, name: file, file_url: url, ...(product ? { product: { ref: product.id, title: product.name } } : {}), ...(isVideo ? { video_data: { url } } : { image_data: { url } }) }],
     preview: isVideo ? '[ভিডিও]' : '[ছবি]',
   });
@@ -200,7 +208,11 @@ async function sendCards(conv, cards, { fallback, options = [] }) {
 export async function showTyping(conv) {
   try {
     if (conv.channel === 'practice') return;
-    if (conv.channel === 'whatsapp') { if (wa.typing) await wa.typing(conv.page_id, conv.customer_id); return; }
+    if (!hasButtons(conv)) {
+      const { typing } = channels.get(conv.channel) || {};
+      if (typing) await typing(conv.page_id, conv.customer_id);
+      return;
+    }
     const page = pageOf(conv);
     await sendSenderAction(page, conv.customer_id, 'mark_seen');
     await sendSenderAction(page, conv.customer_id, 'typing_on');

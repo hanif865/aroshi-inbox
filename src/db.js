@@ -77,6 +77,22 @@ CREATE TABLE IF NOT EXISTS wa_accounts (
   updated_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS tiktok_app (
+  id         INTEGER PRIMARY KEY CHECK (id = 1),
+  app_id     TEXT DEFAULT '',
+  app_secret TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS tiktok_accounts (
+  id            TEXT PRIMARY KEY,
+  name          TEXT,
+  username      TEXT,
+  access_token  TEXT,
+  refresh_token TEXT,
+  expires_at    TEXT,
+  created_at    TEXT,
+  updated_at    TEXT
+);
+
 CREATE TABLE IF NOT EXISTS ai_settings (
   id               INTEGER PRIMARY KEY CHECK (id = 1),
   enabled          INTEGER DEFAULT 0,
@@ -798,6 +814,27 @@ export function setWaAccountPhone(id, phone) {
 export function deleteWaAccount(id) {
   db.prepare(`DELETE FROM wa_accounts WHERE id = ?`).run(String(id));
 }
+
+// ---- TikTok ----
+export const getTiktokApp = () => db.prepare(`SELECT app_id, app_secret FROM tiktok_app WHERE id = 1`).get() || { app_id: '', app_secret: '' };
+// An empty secret keeps the one already saved.
+export function saveTiktokApp({ app_id, app_secret }) {
+  db.prepare(`INSERT INTO tiktok_app (id, app_id, app_secret) VALUES (1, @app_id, @app_secret)
+    ON CONFLICT(id) DO UPDATE SET app_id = excluded.app_id, app_secret = CASE WHEN excluded.app_secret = '' THEN app_secret ELSE excluded.app_secret END`)
+    .run({ app_id: String(app_id || '').trim(), app_secret: String(app_secret || '').trim() });
+}
+export const listTiktokAccounts = () => db.prepare(`SELECT id, name, username, updated_at FROM tiktok_accounts ORDER BY created_at`).all();
+export const getTiktokAccount = (id) => db.prepare(`SELECT * FROM tiktok_accounts WHERE id = ?`).get(String(id));
+export function saveTiktokAccount(fields) {
+  const now = new Date().toISOString();
+  db.prepare(`INSERT INTO tiktok_accounts (id, name, username, access_token, refresh_token, expires_at, created_at, updated_at)
+    VALUES (@id, @name, @username, @access_token, @refresh_token, @expires_at, @now, @now)
+    ON CONFLICT(id) DO UPDATE SET name = excluded.name, username = excluded.username, access_token = excluded.access_token,
+      refresh_token = excluded.refresh_token, expires_at = excluded.expires_at, updated_at = excluded.updated_at`)
+    .run({ name: '', username: '', ...getTiktokAccount(fields.id), ...fields, now });
+  return getTiktokAccount(fields.id);
+}
+export const deleteTiktokAccount = (id) => db.prepare(`DELETE FROM tiktok_accounts WHERE id = ?`).run(String(id));
 
 // ---- AI settings & per-channel AI config ----
 // Shop-specific FACTS only (products, prices, delivery). The behavioural rules

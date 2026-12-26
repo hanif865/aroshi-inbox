@@ -72,13 +72,26 @@ const state = {
   aiChannelMap: {},
 };
 
+// How each channel is named and coloured everywhere in the app.
+const CHANNELS = {
+  messenger: { name: 'Messenger', letter: 'M', dot: 'fb', pill: 'pill page', emoji: '🔵' },
+  whatsapp: { name: 'WhatsApp', letter: 'W', dot: 'wa', pill: 'pill wa', emoji: '🟢' },
+  tiktok: { name: 'TikTok', letter: 'k', dot: 'tt', pill: 'pill tt', emoji: '⚫' },
+  practice: { name: 'টেস্ট চ্যাট', letter: 'T', dot: 'fb', pill: 'pill page', emoji: '🧪' },
+};
+// "TikTok • Sunnah Shop"; Messenger is the usual case, so only its page name is shown.
+function channelPill(channel, pageId) {
+  const c = CHANNELS[channel] || CHANNELS.messenger;
+  const named = channel === 'whatsapp' || channel === 'tiktok';
+  return el('span', c.pill, named ? [c.name, pageName(pageId)].filter(Boolean).join(' • ') : pageName(pageId) || c.name);
+}
+
 function avatarWithChannel(name, channel, size) {
   const wrap = el('div', 'avatar-wrap');
   wrap.appendChild(avatarEl(name, size));
-  const isWa = channel === 'whatsapp';
-  const isTest = channel === 'practice';
-  const dot = el('span', 'ch-dot ' + (isWa ? 'wa' : 'fb'), isTest ? 'T' : isWa ? 'W' : 'M');
-  dot.title = isTest ? 'টেস্ট চ্যাট' : isWa ? 'WhatsApp' : 'Messenger';
+  const c = CHANNELS[channel] || CHANNELS.messenger;
+  const dot = el('span', 'ch-dot ' + c.dot, c.letter);
+  dot.title = c.name;
   wrap.appendChild(dot);
   return wrap;
 }
@@ -754,7 +767,7 @@ async function loadPages() {
   all.value = 'all';
   sel.appendChild(all);
   for (const p of state.pages) {
-    const prefix = p.channel === 'whatsapp' ? '🟢 ' : '🔵 ';
+    const prefix = (CHANNELS[p.channel] || CHANNELS.messenger).emoji + ' ';
     const o = el('option', null, prefix + p.name);
     o.value = p.id;
     sel.appendChild(o);
@@ -799,7 +812,7 @@ function switchTab(tab) {
   $('#tab-products').classList.toggle('hidden', tab !== 'products');
   $('#tab-comments').classList.toggle('hidden', tab !== 'comments');
   if (tab === 'orders') loadLeads();
-  if (tab === 'pages') { loadWaAccounts(); loadPagesAdmin(); }
+  if (tab === 'pages') { loadWaAccounts(); loadTiktok().catch(() => {}); loadPagesAdmin(); }
   if (tab === 'ai') { loadPages().then(() => loadAiSettings(true)); loadNudgeSettings(); }
   if (tab === 'crm') loadCrmSettings();
   if (tab === 'products') loadShop();
@@ -1162,8 +1175,8 @@ function renderAiChannelsList() {
 
     const top = el('div', 'ai-ch-top');
     const nameWrap = el('div', 'ai-ch-name');
-    const isWa = ch.channel === 'whatsapp';
-    nameWrap.appendChild(el('span', isWa ? 'pill wa' : 'pill page', isWa ? 'WhatsApp' : 'Messenger'));
+    const kind = CHANNELS[ch.channel] || CHANNELS.messenger;
+    nameWrap.appendChild(el('span', kind.pill, kind.name));
     nameWrap.appendChild(el('span', null, ch.name));
     top.appendChild(nameWrap);
 
@@ -1410,6 +1423,45 @@ $('#waAddForm').addEventListener('submit', async (e) => {
   } finally { btn.disabled = false; }
 });
 
+// ---------- TikTok ----------
+async function loadTiktok() {
+  const t = await (await api('/api/tiktok')).json();
+  $('#tt-app').value = t.app_id;
+  $('#tt-secret').placeholder = t.has_secret ? 'সেভ আছে, বদলাতে হলে নতুন দিন' : 'এখানে পেস্ট করুন';
+  $('#ttRedirect').textContent = t.redirect_url;
+  $('#ttHook').textContent = t.webhook_url;
+  $('#ttConnect').classList.toggle('hidden', !(t.app_id && t.has_secret));
+  const list = $('#ttList');
+  list.innerHTML = '';
+  if (!t.accounts.length) list.appendChild(el('div', 'wa-empty', 'এখনো কোনো TikTok অ্যাকাউন্ট যুক্ত হয়নি।'));
+  for (const a of t.accounts) {
+    const card = el('div', 'wa-card');
+    card.appendChild(el('div', 'wa-card-title', a.name));
+    card.appendChild(el('div', 'wa-card-phone', a.username ? '@' + a.username : ''));
+    const del = el('button', 'ghost danger', 'সরিয়ে দিন');
+    del.type = 'button';
+    del.addEventListener('click', async () => {
+      if (!confirm(`"${a.name}" সরাবেন? পুরোনো মেসেজগুলো থাকবে, নতুন মেসেজ আর আসবে না।`)) return;
+      await api('/api/tiktok/' + encodeURIComponent(a.id), { method: 'DELETE' });
+      await Promise.all([loadTiktok(), loadPages()]);
+    });
+    const acts = el('div', 'wa-card-actions');
+    acts.appendChild(del);
+    card.appendChild(acts);
+    list.appendChild(card);
+  }
+}
+
+$('#ttForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('#ttErr').textContent = '';
+  try {
+    await postJson('/api/tiktok/app', { app_id: $('#tt-app').value.trim(), app_secret: $('#tt-secret').value.trim() });
+    $('#tt-secret').value = '';
+    await loadTiktok();
+  } catch (err) { $('#ttErr').textContent = err.message; }
+});
+
 // ---------- pages / settings ----------
 function resetPageForm() {
   $('#pageFormTitle').textContent = 'নতুন পেজ যোগ করুন';
@@ -1604,7 +1656,7 @@ function getFilteredConversations() {
   return state.conversations.filter((c) => {
     if (state.convFilter === 'unread' && !(c.unread > 0)) return false;
     if (state.convFilter === 'phone' && !c.lead_phone) return false;
-    if (state.convFilter === 'whatsapp' && (c.channel || 'messenger') !== 'whatsapp') return false;
+    if (['whatsapp', 'tiktok'].includes(state.convFilter) && c.channel !== state.convFilter) return false;
     if (state.convFilter === 'messenger' && (c.channel || 'messenger') !== 'messenger') return false;
     if (q) {
       const hay = [
@@ -1680,8 +1732,8 @@ function renderConvList() {
       main.appendChild(row2);
 
       const badges = el('div', 'badges');
-      if (c.page_id && (state.pages.length > 1 || ch === 'whatsapp')) {
-        badges.appendChild(el('span', ch === 'whatsapp' ? 'pill wa' : 'pill page', (ch === 'whatsapp' ? 'WhatsApp • ' : '') + pageName(c.page_id)));
+      if (c.page_id && (state.pages.length > 1 || ch === 'whatsapp' || ch === 'tiktok')) {
+        badges.appendChild(channelPill(ch, c.page_id));
       }
       if (c.is_test) badges.appendChild(el('span', 'pill test', '🧪 টেস্ট'));
       if (c.lead_phone) {
@@ -2145,7 +2197,6 @@ function updateThreadHeader(conv) {
   const identity = $('#headIdentity');
   if (!identity) return;
   const ch = conv.channel || 'messenger';
-  const isWa = ch === 'whatsapp';
 
   identity.innerHTML = '';
   identity.appendChild(avatarWithChannel(conv.customer_name, ch, 'sm'));
@@ -2154,8 +2205,7 @@ function updateThreadHeader(conv) {
   meta.appendChild(el('div', 'h-name', conv.customer_name || 'Unknown'));
 
   const sub = el('div', 'h-sub');
-  const label = (isWa ? 'WhatsApp • ' : '') + (conv.page_id ? pageName(conv.page_id) : (isWa ? '' : 'Messenger'));
-  if (label) sub.appendChild(el('span', isWa ? 'pill wa' : 'pill page', label));
+  sub.appendChild(channelPill(ch, conv.page_id));
 
   if (conv.lead_phone) {
     const phBtn = el('button', 'h-phone-btn', '📞 ' + conv.lead_phone);
@@ -2644,7 +2694,7 @@ function renderInfoDrawer(conv) {
   prof.appendChild(avatarWithChannel(conv.customer_name, ch, 'lg'));
   prof.appendChild(el('h3', null, conv.customer_name || 'Unknown'));
   if (conv.page_id) {
-    prof.appendChild(el('span', ch === 'whatsapp' ? 'pill wa' : 'pill page', (ch === 'whatsapp' ? 'WhatsApp • ' : '') + pageName(conv.page_id)));
+    prof.appendChild(channelPill(ch, conv.page_id));
   }
   drawer.appendChild(prof);
   drawer.appendChild(orderPanelNode(conv));
@@ -2870,7 +2920,8 @@ function leadRow(r) {
   try {
     const res = await fetch('/api/me');
     const d = await res.json();
-    if (d.authed) showApp();
+    // TikTok's login comes back to the tab it was started from.
+    if (d.authed) showApp().then(() => { if (new URLSearchParams(location.search).get('tab') === 'pages') { history.replaceState(null, '', '/'); switchTab('pages'); } });
     else showLogin();
   } catch { showLogin(); }
 })();
