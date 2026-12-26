@@ -2754,3 +2754,12 @@ html[data-theme="dark"] .channel-section-head h2 { color: var(--text); }
   .report-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .report-value { font-size: 23px; }
 }
+
+/* The chosen tab in the bottom bar has no filled background, so its icon and name take
+   the accent colour in both themes. */
+@media (max-width: 820px) {
+  html .tabs .tab.active, html[data-theme="dark"] .tabs .tab.active { color: var(--accent-700); }
+  .tabs .tab.active .ti-svg { stroke: currentColor; }
+}
+html[data-theme="dark"] .composer-area { background: #0b141a; }
+html[data-theme="dark"] .pill.due { background: #3a2a0c; color: #ffd488; border-color: #5c4312; }

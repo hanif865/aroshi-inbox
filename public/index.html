@@ -119,7 +119,7 @@
               <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                 <circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>
               </svg>
-              <input id="convSearch" type="text" placeholder="নাম, ফোন, #অর্ডার বা যেকোনো কথা" autocomplete="off" />
+              <input id="convSearch" type="text" aria-label="চ্যাট খুঁজুন" placeholder="নাম, ফোন, #অর্ডার বা যেকোনো কথা" autocomplete="off" />
               <button id="convSearchClear" class="search-clear hidden" type="button" title="মুছুন" aria-label="খোঁজা মুছুন">×</button>
             </div>
             <div class="filter-chips" id="convFilters">
@@ -156,7 +156,7 @@
     <!-- Orders -->
     <section id="tab-orders" class="tabpane hidden">
       <div class="orders-toolbar">
-        <select id="statusFilter">
+        <select id="statusFilter" aria-label="কোন অর্ডারগুলো দেখবেন">
           <option value="all">সব অর্ডার</option>
           <option value="has_phone">যাদের ফোন নম্বর আছে</option>
           <option value="new">নতুন</option>
@@ -193,7 +193,7 @@
               <p class="muted">কোনো ব্রাউজার ছাড়াই হালকা Baileys দিয়ে একাধিক WhatsApp নম্বর QR স্ক্যান করে কানেক্ট করুন।</p>
             </div>
             <form id="waAddForm" class="wa-add-form">
-              <input id="wa-name" type="text" placeholder="নামের লেবেল (যেমন: Aroshi WhatsApp)" autocomplete="off" />
+              <input id="wa-name" type="text" aria-label="WhatsApp নম্বরের নাম" placeholder="নামের লেবেল (যেমন: Aroshi WhatsApp)" autocomplete="off" />
               <button type="submit" id="wa-add-btn" class="btn-primary">+ WhatsApp যোগ করুন</button>
             </form>
           </div>
@@ -241,11 +241,11 @@
           <div class="pages-wrap">
             <form id="pageForm" class="page-form">
               <h3 id="pageFormTitle">নতুন পেজ যোগ করুন</h3>
-              <label>পেজ আইডি (Page ID)</label>
+              <label for="pf-id">পেজ আইডি (Page ID)</label>
               <input id="pf-id" placeholder="যেমন 1245781858628202" autocomplete="off" />
-              <label>পেজের নাম</label>
+              <label for="pf-name">পেজের নাম</label>
               <input id="pf-name" placeholder="যেমন Aroshi Shop" autocomplete="off" />
-              <label>Page Access Token</label>
+              <label for="pf-token">Page Access Token</label>
               <input id="pf-token" type="password" placeholder="EAA… টোকেন পেস্ট করুন" autocomplete="off" />
               <small id="pf-tokenHint" class="muted"></small>
               <label class="chk"><input type="checkbox" id="pf-active" checked /> সক্রিয় (মেসেজ টানবে)</label>
@@ -302,14 +302,14 @@
           <form id="aiSettingsForm" class="ai-form">
             <div class="ai-grid-2">
               <div class="ai-field">
-                <label>ডিফল্ট AI প্রোভাইডার</label>
+                <label for="ai-provider">ডিফল্ট AI প্রোভাইডার</label>
                 <select id="ai-provider">
                   <option value="gemini">Google Gemini (সুপারিশ — বাংলায় দারুণ ও সাশ্রয়ী)</option>
                   <option value="openai">OpenAI (ChatGPT)</option>
                 </select>
               </div>
               <div class="ai-field">
-                <label>হিউম্যান হ্যান্ডওভার (স্টাফ রিপ্লাই দিলে AI কত মিনিট চুপ থাকবে)</label>
+                <label for="ai-handover">হিউম্যান হ্যান্ডওভার (স্টাফ রিপ্লাই দিলে AI কত মিনিট চুপ থাকবে)</label>
                 <input id="ai-handover" type="number" min="0" max="1440" value="15" />
               </div>
             </div>
@@ -318,11 +318,11 @@
               <div class="ai-provider-box">
                 <h4>✦ Google Gemini</h4>
                 <div class="ai-field">
-                  <label>Gemini API Key <small id="ai-gemini-hint" class="muted"></small></label>
+                  <label for="ai-gemini-key">Gemini API Key <small id="ai-gemini-hint" class="muted"></small></label>
                   <input id="ai-gemini-key" type="password" placeholder="AIza… কী পেস্ট করুন" autocomplete="off" />
                 </div>
                 <div class="ai-field">
-                  <label>Gemini মডেল</label>
+                  <label for="ai-gemini-model">Gemini মডেল</label>
                   <select id="ai-gemini-model">
                     <option value="gemini-4-hydrogen">gemini-4-hydrogen (দ্রুত ও ব্যালান্সড)</option>
                     <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (সবচেয়ে দ্রুত ও সাশ্রয়ী)</option>
@@ -335,11 +335,11 @@
               <div class="ai-provider-box">
                 <h4>◎ OpenAI (ChatGPT)</h4>
                 <div class="ai-field">
-                  <label>OpenAI API Key <small id="ai-openai-hint" class="muted"></small></label>
+                  <label for="ai-openai-key">OpenAI API Key <small id="ai-openai-hint" class="muted"></small></label>
                   <input id="ai-openai-key" type="password" placeholder="sk-… কী পেস্ট করুন" autocomplete="off" />
                 </div>
                 <div class="ai-field">
-                  <label>OpenAI মডেল</label>
+                  <label for="ai-openai-model">OpenAI মডেল</label>
                   <select id="ai-openai-model">
                     <option value="gpt-5.4-mini">gpt-5.4-mini (সুপারিশ — n8n বটেও এটি চলছে)</option>
                     <option value="gpt-4o-mini">gpt-4o-mini (দ্রুত ও সাশ্রয়ী)</option>
@@ -353,19 +353,19 @@
 
             <div class="ai-grid-2">
               <div class="ai-field">
-                <label>নতুন কাস্টমার — উত্তরের অপেক্ষা (সেকেন্ড)</label>
+                <label for="ai-reply-new">নতুন কাস্টমার — উত্তরের অপেক্ষা (সেকেন্ড)</label>
                 <input id="ai-reply-new" type="number" min="1" max="120" value="12" />
                 <small class="ai-hint">নতুন লিড (ফোন দেয়নি): পরপর মেসেজ শেষ হওয়ার এই সময় পর একসাথে উত্তর।</small>
               </div>
               <div class="ai-field">
-                <label>ডি-প্রায়োরিটি — উত্তরের অপেক্ষা (সেকেন্ড)</label>
+                <label for="ai-reply-low">ডি-প্রায়োরিটি — উত্তরের অপেক্ষা (সেকেন্ড)</label>
                 <input id="ai-reply-low" type="number" min="5" max="600" value="75" />
                 <small class="ai-hint">ফোন দিয়ে দেওয়া / পুরাতন কাস্টমার: ধীরে উত্তর, গুরুত্বহীন মেসেজ এড়িয়ে যায়।</small>
               </div>
             </div>
 
             <div class="ai-field">
-              <label>ডিফল্ট শপ প্রম্পট ও প্রোডাক্ট তথ্য (সকল চ্যানেলের জন্য)</label>
+              <label for="ai-prompt">ডিফল্ট শপ প্রম্পট ও প্রোডাক্ট তথ্য (সকল চ্যানেলের জন্য)</label>
               <textarea id="ai-prompt" rows="5" placeholder="প্রোডাক্টের নাম, দাম, ডেলিভারি চার্জ ও উত্তর দেওয়ার নিয়ম লিখুন..."></textarea>
             </div>
 
@@ -405,22 +405,22 @@
           <form id="nudgeForm" class="ai-form">
             <div class="ai-grid-2">
               <div class="ai-field">
-                <label>কত মিনিট চুপ থাকলে নাজ পাঠাবে (সর্বনিম্ন)</label>
+                <label for="nudge-min">কত মিনিট চুপ থাকলে নাজ পাঠাবে (সর্বনিম্ন)</label>
                 <input id="nudge-min" type="number" min="1" max="1440" placeholder="12" />
               </div>
               <div class="ai-field">
-                <label>সর্বোচ্চ কত ঘণ্টা পর্যন্ত (এর বেশি পুরনো হলে আর নাজ নয়)</label>
+                <label for="nudge-max">সর্বোচ্চ কত ঘণ্টা পর্যন্ত (এর বেশি পুরনো হলে আর নাজ নয়)</label>
                 <input id="nudge-max" type="number" min="1" max="168" placeholder="6" />
               </div>
             </div>
             <div class="ai-grid-2">
               <div class="ai-field">
-                <label>চেক ইন্টারভাল (মিনিট)</label>
+                <label for="nudge-interval">চেক ইন্টারভাল (মিনিট)</label>
                 <input id="nudge-interval" type="number" min="1" max="120" placeholder="5" />
               </div>
             </div>
             <div class="ai-field">
-              <label>নাজ টেমপ্লেট (প্রতি লাইনে একটি; <code>{g}</code> = কাস্টমারের নাম; র‍্যান্ডম একটি পাঠানো হয়)</label>
+              <label for="nudge-templates">নাজ টেমপ্লেট (প্রতি লাইনে একটি; <code>{g}</code> = কাস্টমারের নাম; র‍্যান্ডম একটি পাঠানো হয়)</label>
               <textarea id="nudge-templates" rows="6" placeholder="হ্যালো {g} 🙂 আমাদের প্রোডাক্টটা নিয়ে কিছু জানতে চান?"></textarea>
             </div>
             <div class="ai-form-actions">
@@ -626,51 +626,51 @@
                 <label><input type="checkbox" id="crm-auto" style="width:auto;margin-right:6px;vertical-align:middle" /> অটো অর্ডার তৈরি (ফোন+ঠিকানা এলেই)</label>
               </div>
               <div class="ai-field">
-                <label>অর্ডার সোর্স (ডিফল্ট)</label>
+                <label for="crm-source">অর্ডার সোর্স (ডিফল্ট)</label>
                 <input id="crm-source" type="text" placeholder="messenger" />
               </div>
             </div>
 
             <div class="ai-grid-2">
               <div class="ai-field">
-                <label>API URL</label>
+                <label for="crm-api-url">API URL</label>
                 <input id="crm-api-url" type="text" placeholder="https://safecommerce.net/api/inbound/order" />
               </div>
               <div class="ai-field">
-                <label>Store ID</label>
+                <label for="crm-store-id">Store ID</label>
                 <input id="crm-store-id" type="text" placeholder="cmubh9rxu5pscbayg3abxnu0j" />
               </div>
             </div>
 
             <div class="ai-grid-2">
               <div class="ai-field">
-                <label>Auth হেডারের নাম</label>
+                <label for="crm-auth-header">Auth হেডারের নাম</label>
                 <input id="crm-auth-header" type="text" placeholder="Authorization" />
               </div>
               <div class="ai-field">
-                <label>API Key / টোকেন <small id="crm-key-hint" class="muted"></small></label>
+                <label for="crm-api-key">API Key / টোকেন <small id="crm-key-hint" class="muted"></small></label>
                 <input id="crm-api-key" type="password" placeholder="টোকেন পেস্ট করুন (যেমন: Bearer xxxx)" autocomplete="off" />
               </div>
             </div>
 
             <div class="ai-grid-2">
               <div class="ai-field">
-                <label>প্রোডাক্ট কোড</label>
+                <label for="crm-product-code">প্রোডাক্ট কোড</label>
                 <input id="crm-product-code" type="text" placeholder="beltv1" />
               </div>
               <div class="ai-field">
-                <label>প্রোডাক্ট নাম</label>
+                <label for="crm-product-name">প্রোডাক্ট নাম</label>
                 <input id="crm-product-name" type="text" placeholder="Slimming Belt" />
               </div>
             </div>
 
             <div class="ai-grid-2">
               <div class="ai-field">
-                <label>ইউনিট দাম (প্রতি পিস)</label>
+                <label for="crm-unit-price">ইউনিট দাম (প্রতি পিস)</label>
                 <input id="crm-unit-price" type="number" min="0" placeholder="350" />
               </div>
               <div class="ai-field">
-                <label>একাধিক পিসের মোট দাম</label>
+                <label for="crm-qty-prices">একাধিক পিসের মোট দাম</label>
                 <input id="crm-qty-prices" type="text" placeholder="2=600, 3=850" />
                 <small class="ai-hint">পিস=মোট দাম। এখানে না থাকলে ইউনিট দাম × পিস ধরা হবে।</small>
               </div>
@@ -718,12 +718,12 @@
               </div>
             </div>
             <div class="qr-field">
-              <label>শিরোনাম</label>
+              <label for="qr-title">শিরোনাম</label>
               <input id="qr-title" type="text" placeholder="প্রোডাক্টের দাম ও অফার" autocomplete="off" />
             </div>
           </div>
           <div class="qr-field">
-            <label>মেসেজ টেক্সট</label>
+            <label for="qr-body">মেসেজ টেক্সট</label>
             <textarea id="qr-body" rows="3" placeholder="রেডিমেড উত্তর এখানে লিখুন..."></textarea>
           </div>
           <div class="qr-form-actions">

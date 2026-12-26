@@ -2844,13 +2844,14 @@ async function loadLeads() {
 
 function leadRow(r) {
   const tr = el('tr');
-  const name = el('input'); name.value = r.customer_name || '';
-  const phone = el('input'); phone.value = r.phone || ''; phone.placeholder = '01…';
-  const addr = el('textarea'); addr.rows = 2; addr.value = r.address || '';
-  const note = el('textarea'); note.rows = 2; note.value = r.note || '';
+  const whose = r.customer_name || 'ক্রেতা';
+  const name = el('input'); name.value = r.customer_name || ''; name.setAttribute('aria-label', 'নাম: ' + whose);
+  const phone = el('input'); phone.value = r.phone || ''; phone.placeholder = '01…'; phone.setAttribute('aria-label', 'ফোন: ' + whose);
+  const addr = el('textarea'); addr.rows = 2; addr.value = r.address || ''; addr.setAttribute('aria-label', 'ঠিকানা: ' + whose);
+  const note = el('textarea'); note.rows = 2; note.value = r.note || ''; note.setAttribute('aria-label', 'নোট: ' + whose);
   const qty = el('input'); qty.type = 'number'; qty.min = '1'; qty.value = r.qty || 1; qty.title = 'কয় পিস'; qty.style.width = '64px';
   const size = el('input'); size.value = r.size || ''; size.placeholder = 'সাইজ'; size.style.width = '64px'; size.style.marginTop = '4px';
-  const sel = el('select');
+  const sel = el('select'); sel.setAttribute('aria-label', 'অর্ডারের অবস্থা: ' + whose);
   for (const [v, label] of STATUSES) {
     const o = el('option', null, label); o.value = v;
     if ((r.status || 'new') === v) o.selected = true;
