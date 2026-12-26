@@ -221,8 +221,8 @@ export function orderStage(raw) {
   const s = String(raw || '').toLowerCase();
   if (/(cancel|return|refund|ফেরত|বাতিল)/.test(s)) return 'cancelled';
   if (OUT_TODAY_RE.test(s)) return 'shipped';
-  if (/(deliver|done|complete)/.test(s)) return 'delivered';
-  if (/(ship|transit|courier|dispatch)/.test(s)) return 'shipped';
+  if (/(^|[^a-z])(delivered|done|completed?)$/.test(s) && !/(partial|not|fail)/.test(s)) return 'delivered';
+  if (/(deliver|ship|transit|courier|dispatch)/.test(s)) return 'shipped';
   if (/(confirm|pack)/.test(s)) return 'confirmed';
   return /(created|updated|processing|pending|new)/.test(s) ? 'placed' : '';
 }

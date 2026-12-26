@@ -84,8 +84,7 @@ export function markHumanReplied(convId) {
   }
 }
 
-function taughtText(pageId) {
-  const list = listAnswers().filter((a) => !a.page_id || a.page_id === String(pageId));
+function taughtText(list) {
   return list.length ? '[টিমের শেখানো উত্তর, নিজের ভাষায় বলবে]\n' + list.map((a) => `- ${a.question} → ${a.answer}`).join('\n') : '';
 }
 
@@ -94,12 +93,16 @@ export function aiForChannel(channelId) {
   const settings = getAiSettingsRaw();
   const cfg = getChannelAiConfig(channelId) || {};
   const provider = cfg.provider || settings.provider || 'gemini';
+  const note = (cfg.system_prompt || '').trim() || (settings.system_prompt || '').trim();
+  const taught = listAnswers().filter((a) => !a.page_id || a.page_id === String(channelId));
   return {
     on: !!settings.enabled && !!cfg.enabled,
     provider,
     apiKey: provider === 'openai' ? settings.openai_api_key : settings.gemini_api_key,
     model: cfg.model || (provider === 'openai' ? settings.openai_model : settings.gemini_model),
-    systemPrompt: [(cfg.system_prompt || '').trim() || (settings.system_prompt || '').trim(), taughtText(channelId)].filter(Boolean).join('\n\n'),
+    note, // what the shop wrote: the only text here that prices are checked against
+    facts: [note, ...taught.map((a) => a.answer)].join('\n'), // without the questions, which are the customers' words
+    systemPrompt: [note, taughtText(taught)].filter(Boolean).join('\n\n'),
   };
 }
 
@@ -456,7 +459,7 @@ function askAgent({ conv, ai, lead, history, shop, products, confirmed }) {
   const customerTexts = history.filter((m) => !m.from_page).map((m) => m.text || '');
   return planReply({
     conv, lead, shop, products, draft, history,
-    note: ai.systemPrompt,
+    note: ai.systemPrompt, priceNote: ai.note, facts: ai.facts,
     confirmed,
     crmStage: crmStatusText(lead && lead.crm_status),
     knownPhones: [...customerTexts, lead && lead.phone, draft && draft.phone, conv.channel === 'whatsapp' ? conv.customer_id : '']
@@ -501,7 +504,7 @@ async function classicReply({ conv, ai, lead, history }) {
     guards: {
       ...guardsFor(history),
       prices: {
-        note: ai.systemPrompt,
+        note: ai.note,
         customerText: history.filter((m) => !m.from_page).map((m) => m.text || '').join('\n'),
         extraPrices: lead && lead.crm_amount != null ? [lead.crm_amount] : [],
       },

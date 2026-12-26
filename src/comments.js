@@ -94,9 +94,9 @@ export async function planComment({ text, userName = '', postText, postProductId
   const systemPrompt = promptFor({ shop, note: ai.systemPrompt, products, postProducts, postText, earlier });
 
   const catalogue = priceNote(products, shop);
-  const facts = [ai.systemPrompt, shop.payment_text, ...products.map((p) => p.name + ' ' + p.description)].join('\n').normalize('NFC');
+  const facts = [ai.facts, shop.payment_text, ...products.map((p) => p.name + ' ' + p.description)].join('\n').normalize('NFC');
   const issueWith = (reply) => {
-    const rule = guardViolation(reply, { prices: { note: catalogue.note + '\n' + ai.systemPrompt, customerText: text, extraPrices: catalogue.extra } });
+    const rule = guardViolation(reply, { prices: { note: catalogue.note + '\n' + ai.note, customerText: text, extraPrices: catalogue.extra } });
     if (rule && !['multi-question', 'qty-price'].includes(rule)) return rule === 'bad-price' ? 'এমন দাম বলেছ যা ক্যাটালগে নেই' : 'নিষিদ্ধ শব্দ বা খালি উত্তর';
     if (extractPhone(reply)) return 'ফোন নম্বর লিখেছ';
     if (/https?:\/\/|www\./i.test(reply)) return 'লিংক দিয়েছ';

@@ -335,7 +335,7 @@ function planFrom(out, ctx) {
   return { plan, problems, details };
 }
 
-// ctx: { conv, lead, shop, note, products, draft, confirmed, crmStage, history, knownPhones }
+// ctx: { conv, lead, shop, note, priceNote, facts, products, draft, confirmed, crmStage, history, knownPhones }
 // generate(systemPrompt, messages, temperature) -> raw model text
 // checkText(reply, prices) -> name of the broken writing rule, or null
 export async function planReply(ctx, { generate, checkText }) {
@@ -360,11 +360,11 @@ export async function planReply(ctx, { generate, checkText }) {
   const catalogue = priceNote(products, ctx.shop);
   const totals = [ctx.draft && orderTotals(ctx.draft, ctx.shop).total, ctx.confirmed && ctx.confirmed.total, ctx.lead && ctx.lead.crm_amount];
   const prices = {
-    note: catalogue.note + '\n' + ctx.note,
+    note: catalogue.note + '\n' + ctx.priceNote,
     customerText: ctx.history.filter((m) => !m.from_page).map((m) => m.text || '').join('\n'),
     extraPrices: [...catalogue.extra, ...totals.filter((n) => n != null)],
   };
-  const facts = [ctx.note, ctx.shop.payment_text, ...products.map((p) => p.description + ' ' + p.name)].join('\n').normalize('NFC');
+  const facts = [ctx.facts, ctx.shop.payment_text, ...products.map((p) => p.description + ' ' + p.name)].join('\n').normalize('NFC');
 
   let usable = null;
   let lastError = null;

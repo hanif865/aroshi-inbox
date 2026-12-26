@@ -1,6 +1,7 @@
 // SafeCommerce CRM order integration — create/update orders from the inbox,
 // and handle post-purchase order-status events.
 // Replaces the n8n "Dizara — Save/Update Order" + "SafeCommerce Events" workflows.
+import { orderStage as stageOf } from './catalog.js';
 import {
   getCrmSettingsRaw,
   getLeadByConversation,
@@ -188,7 +189,7 @@ export function decideFollowup(payload) {
   } else if (event === 'order.courier_updated') {
     const phase = String(data.phase || '').toLowerCase();
     const st = String(data.status || data.event || '').toLowerCase();
-    if (phase === 'delivered' || (!phase && /deliver/.test(st))) {
+    if (phase === 'delivered' || (!phase && stageOf(st) === 'delivered')) {
       send = true;
       message = 'আপনার অর্ডারটি হাতে পেয়েছেন জেনে ভালো লাগল 🥰 আমাদের থেকে নেওয়ার জন্য ধন্যবাদ! ব্যবহার নিয়ে কোনো প্রশ্ন থাকলে নিশ্চিন্তে জানাবেন 💪';
     } else if (phase === 'shipped') {

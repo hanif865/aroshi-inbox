@@ -18,6 +18,7 @@ function open(code) {
 function stageNow({ order, conv }) {
   const latest = getLastConfirmedOrder(conv.id);
   const lead = latest && latest.id === order.id && getLeadByConversation(conv.id);
+  if (lead && lead.status === 'cancelled') return 'cancelled'; // staff can cancel without the CRM knowing
   return (lead && (orderStage(lead.crm_status) || orderStage(lead.status))) || 'placed';
 }
 const placed = (it) => ({ done: true, shop: it.shop.shop_name, number: orderNumber(it.order), stage: stageNow(it) });

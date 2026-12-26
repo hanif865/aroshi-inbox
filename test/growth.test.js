@@ -10,10 +10,11 @@ import Database from 'better-sqlite3';
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aroshi-grow-'));
 Object.assign(process.env, { DB_PATH: path.join(dir, 'inbox.db'), PORT: '0', POLLER_ENABLED: 'false', ADMIN_PASSWORD: 'x' });
 const realFetch = globalThis.fetch;
-const sent = []; let n = 0; let slow = 0;
+const sent = []; let n = 0; let slow = 0; let says = ''; const asked = [];
 globalThis.fetch = async (url, opt = {}) => {
   if (String(url).startsWith('http://127.0.0.1')) return realFetch(url, opt);
   const body = JSON.parse(opt.body || '{}');
+  if (body.messages) { asked.push(JSON.stringify(body)); return new Response(JSON.stringify({ choices: [{ message: { content: says } }] })); }
   if (body.message) { sent.push(body.message); if (slow) await new Promise((r) => setTimeout(r, slow)); }
   return new Response(JSON.stringify({ message_id: 'm' + ++n }));
 };
@@ -187,11 +188,37 @@ test('the customer can see where the order is, and nothing personal', async () =
   const { form_code } = db.getLastConfirmedOrder('won');
   const stage = async () => (await realFetch(`${base}/api/o/${form_code}`)).json();
   assert.equal((await stage()).stage, 'placed');
-  for (const [raw, want] of [['packing', 'confirmed'], ['shipped', 'shipped'], ['out_for_delivery', 'shipped'], ['delivered', 'delivered'], ['cancelled', 'cancelled']]) {
+  for (const [raw, want] of [['packing', 'confirmed'], ['shipped', 'shipped'], ['out_for_delivery', 'shipped'], ['delivered', 'delivered'], ['order.delivered', 'delivered'],
+    ['delivery_failed', 'shipped'], ['undelivered', 'shipped'], ['partial_delivered', 'shipped'], ['pending_delivery', 'shipped'], ['cancelled', 'cancelled']]) {
     db.setLeadCrmResult('won', { crm_status: raw });
     assert.equal((await stage()).stage, want, raw);
   }
+  db.setLeadCrmResult('won', { crm_status: 'created' });
+  db.updateLead(db.getLeadByConversation('won').id, { status: 'cancelled' });
+  assert.equal((await stage()).stage, 'cancelled', 'cancelled by staff, not in the CRM');
   assert.ok(!/01712345678/.test(JSON.stringify(await stage())));
   const { receiptText } = await import('../src/catalog.js');
   assert.match(receiptText(db.getLastConfirmedOrder('won'), db.getShopSettings(), 'https://shop.example/o/x'), /shop\.example\/o\/x/);
+});
+
+test('a price a customer asked for never becomes a price the bot may say', async () => {
+  const { aiForChannel, draftReply } = await import('../src/ai.js');
+  db.saveAiSettings({ enabled: true, provider: 'openai', openai_api_key: 'k', system_prompt: 'বেল্ট ৩৫০ টাকা' });
+  assert.equal((await call('/api/answers', { question: 'কাস্টমার ৩০০ টাকায় চাইছেন, দেওয়া যাবে?', answer: 'না, আমাদের দাম একটাই' })).status, 200);
+  chat('haggle', 5);
+  db.insertMessageIfNew({ mid: 'hq', conversation_id: 'haggle', page_id: 'p1', from_page: 0, sender_type: 'customer', text: 'একটু কমানো যাবে?', created_time: ago(1) });
+  for (const mode of ['classic', 'agent']) {
+    says = mode === 'classic' ? 'ঠিক আছে, ৩০০ টাকায় দিচ্ছি' : JSON.stringify({ reply: 'ঠিক আছে, ৩০০ টাকায় দিচ্ছি', action: 'none', products: [], order: { items: [], name: '', phone: '', address: '', zone: 'unknown', note: '' }, team_note: '', call_as: 'unknown', ask: 'none' });
+    const text = await draftReply(db.getConversation('haggle'), aiForChannel('p1'), mode === 'agent' ? db.productsForPage('p1') : []).catch((e) => e.message);
+    assert.ok(!/৩০০/.test(text), mode + ': ' + text);
+  }
+  assert.ok(asked.some((p) => p.includes('আমাদের দাম একটাই')), 'the model is told the answer');
+});
+
+test('a delivery that failed is not thanked for', async () => {
+  const { decideFollowup } = await import('../src/crm.js');
+  const said = (status) => decideFollowup({ event: 'order.courier_updated', data: { status }, order: { id: '1', contactRef: 'u', channel: 'messenger' } }).send;
+  assert.equal(said('delivered'), true);
+  assert.equal(said('order.delivered'), true);
+  for (const s of ['delivery_failed', 'undelivered', 'partial_delivered', 'pending_delivery']) assert.equal(said(s), false, s);
 });
