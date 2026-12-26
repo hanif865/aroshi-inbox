@@ -25,6 +25,7 @@ import {
 import { broadcast } from './events.js';
 import { classifyConversation, extractPhone, isSystemMessage, priceViolation, unansweredCustomerMessages } from './signals.js';
 import { AGENT_SCHEMA, leadNote, planReply, teamNoteText } from './agent.js';
+import { isBusy, whileBusy } from './busy.js';
 import { OUT_TODAY_RE, missingFields, orderNumber, orderStage, orderTotals, receiptText, summaryHash, summaryText } from './catalog.js';
 import { applyTaps, readTaps, summaryOptions } from './flow.js';
 import { hasButtons, noteForTeam, orderUrl, registerWaSenders, sendChoices, sendFile, sendForm, sendProductCards, sendSlides, sendText, showTyping } from './outbound.js';
@@ -83,8 +84,8 @@ export function markHumanReplied(convId) {
   }
 }
 
-function taughtText() {
-  const list = listAnswers();
+function taughtText(pageId) {
+  const list = listAnswers().filter((a) => !a.page_id || a.page_id === String(pageId));
   return list.length ? '[টিমের শেখানো উত্তর, নিজের ভাষায় বলবে]\n' + list.map((a) => `- ${a.question} → ${a.answer}`).join('\n') : '';
 }
 
@@ -98,7 +99,7 @@ export function aiForChannel(channelId) {
     provider,
     apiKey: provider === 'openai' ? settings.openai_api_key : settings.gemini_api_key,
     model: cfg.model || (provider === 'openai' ? settings.openai_model : settings.gemini_model),
-    systemPrompt: [(cfg.system_prompt || '').trim() || (settings.system_prompt || '').trim(), taughtText()].filter(Boolean).join('\n\n'),
+    systemPrompt: [(cfg.system_prompt || '').trim() || (settings.system_prompt || '').trim(), taughtText(channelId)].filter(Boolean).join('\n\n'),
   };
 }
 
@@ -670,7 +671,7 @@ export async function placeFormOrder(conv, order, shop, products) {
   const { rest } = readTaps(history, { numbered: !hasButtons(conv) });
   const asked = rest.filter((m) => !isTrivialMessage(m.text) && !CONFIRMS_RE.test(m.text));
   cancelPendingAi(conv.id);
-  await finishOrder(conv, order, shop, products); // the order itself is stored before the first wait
+  await whileBusy(() => finishOrder(conv, order, shop, products)); // the order itself is stored before the first wait
   if (!asked.length) return;
   answered.set(conv.id, new Set(history.filter((m) => !asked.includes(m)).map((m) => m.mid)));
   scheduleAiReply(conv.id);
@@ -806,7 +807,7 @@ export function recoverUnanswered() {
 export function pauseForShutdown() {
   for (const t of pendingTimers.values()) clearTimeout(t);
   pendingTimers.clear();
-  return () => inFlight.size > 0;
+  return () => inFlight.size > 0 || isBusy();
 }
 
 export function startAiRecovery() {

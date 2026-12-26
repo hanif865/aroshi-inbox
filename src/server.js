@@ -83,6 +83,7 @@ import { sendTextMessage, sendMediaMessage, fetchConversationMessages, fetchMedi
 import { syncLeadToCrm, maybeAutoSyncLead, handleSafeCommerceEvent } from './crm.js';
 import { startNudger } from './nudger.js';
 import { handleFeedChange, ignoreComment, planComment, resumeComments, sendComment, setPostProducts } from './comments.js';
+import { countRequests, startStopping } from './busy.js';
 import { OWN_TAG, registerOwnMid } from './ownSends.js';
 import { getPollStatus, storeMessages, startPoller, syncOneConversation } from './poller.js';
 import {
@@ -117,6 +118,7 @@ app.disable('x-powered-by');
 // stranger who reaches the port directly cannot pose as somebody else.
 app.set('trust proxy', 'loopback, linklocal, uniquelocal');
 app.use(securityHeaders);
+app.use(countRequests);
 app.use(express.json({ limit: '1mb', verify: (req, _res, buf) => { req.rawBody = buf; } }));
 app.use(cookieParser());
 
@@ -1167,6 +1169,7 @@ for (const signal of ['SIGTERM', 'SIGINT']) {
     if (stopping) return;
     stopping = Date.now();
     console.log(`[${signal}] shutting down`);
+    startStopping();
     server.close();
     server.closeIdleConnections(); // live-update streams never end by themselves, they go with the process
     const replying = pauseForShutdown();

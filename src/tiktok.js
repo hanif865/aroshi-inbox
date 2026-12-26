@@ -58,6 +58,10 @@ export async function connectAccount(code, base) {
   saveTiktokAccount({ id: d.open_id, problem: '' });
 }
 
+// 4xxxx is a refusal; the rest is trouble on TikTok's side or the network, and 40100 is
+// too many calls. Not confirmed with TikTok's own documents.
+const refused = (code) => code >= 40000 && code < 41000 && code !== 40100;
+
 // One renewal at a time per account: a refresh token works once.
 const renewing = new Map();
 function renew(account) {
@@ -65,8 +69,8 @@ function renew(account) {
     const { app_id, app_secret } = getTiktokApp();
     renewing.set(account.id, call('/tt_user/oauth2/refresh_token/', {
       body: { client_id: app_id, client_secret: app_secret, grant_type: 'refresh_token', refresh_token: account.refresh_token },
-    }).then((d) => saveTiktokAccount({ id: account.id, ...tokensOf(d) }), (e) => {
-      if (e.code) saveTiktokAccount({ id: account.id, problem: 'login' }); // refused by TikTok, not a network hiccup
+    }).then((d) => saveTiktokAccount({ id: account.id, ...tokensOf(d), problem: account.problem === 'login' ? '' : account.problem }), (e) => {
+      if (refused(e.code)) saveTiktokAccount({ id: account.id, problem: 'login' });
       throw e;
     }).finally(() => renewing.delete(account.id)));
   }

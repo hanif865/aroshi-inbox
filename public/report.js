@@ -59,7 +59,7 @@ function dailyChart(r) {
   if (!r.orders) { s.appendChild(el('p', 'muted', 'এই সময়ে চ্যাট থেকে কোনো অর্ডার হয়নি।')); return s; }
   const top = Math.max(...r.daily.map((d) => d.orders));
   const say = (d) => `${shortDay(d.date)}: ${count(d.orders)}টা অর্ডার, ${taka(d.sales)}`;
-  const tip = el('p', 'report-tip', say(r.daily.findLast((d) => d.orders)));
+  const tip = el('p', 'report-tip', say(r.daily.filter((d) => d.orders).at(-1) || r.daily.at(-1)));
   const plot = el('div', 'report-plot');
   for (const d of r.daily) {
     const col = el('button', 'report-col');
@@ -115,20 +115,22 @@ function questionsCard(list) {
   return s;
 }
 
-function teachForm(q) {
+// A new answer to a question, or with `taught` a change to one already given.
+function teachForm(q, taught) {
   const form = el('form', 'desk-ask');
   const input = el('input');
   input.placeholder = 'উত্তরটা লিখুন';
   input.maxLength = 600;
   input.required = true;
   input.setAttribute('aria-label', 'উত্তর: ' + q.text);
-  const save = el('button', 'btn-primary', 'শিখিয়ে দিন');
+  if (taught) input.value = taught.answer;
+  const save = el('button', 'btn-primary', taught ? 'সেভ করুন' : 'শিখিয়ে দিন');
   save.type = 'submit';
   form.append(input, save);
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     save.disabled = true;
-    try { await postJson('/api/answers', { question: q.text || 'আগের প্রশ্ন', answer: input.value, mid: q.mid }); await loadReport(); }
+    try { await postJson('/api/answers', { id: taught && taught.id, question: q.text || 'আগের প্রশ্ন', answer: input.value, mid: q.mid }); await loadReport(); }
     catch (err) { alert(err.message); save.disabled = false; }
   });
   return form;
@@ -142,6 +144,15 @@ function answersCard(list) {
     const li = el('li', 'report-taught');
     const words = el('div');
     words.append(el('strong', null, a.question), el('p', null, a.answer));
+    const change = el('button', 'ghost', 'বদলান');
+    change.type = 'button';
+    change.setAttribute('aria-label', 'বদলান: ' + a.question);
+    change.addEventListener('click', () => {
+      const form = teachForm({ text: a.question }, a);
+      words.lastChild.replaceWith(form);
+      change.remove();
+      form.elements[0].focus();
+    });
     const del = el('button', 'ghost danger', 'মুছুন');
     del.type = 'button';
     del.setAttribute('aria-label', 'মুছুন: ' + a.question);
@@ -150,7 +161,7 @@ function answersCard(list) {
       await postJson('/api/answers/' + a.id, {}, 'DELETE').catch((e) => alert(e.message));
       loadReport();
     });
-    li.append(words, del);
+    li.append(words, change, del);
     ul.appendChild(li);
   }
   s.appendChild(ul);

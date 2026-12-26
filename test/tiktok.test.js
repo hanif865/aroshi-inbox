@@ -10,7 +10,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aroshi-tt-'));
 Object.assign(process.env, { DB_PATH: path.join(dir, 'inbox.db'), PORT: '0', POLLER_ENABLED: 'false', TYPING_MS_PER_CHAR: '0', TIKTOK_ECHO_WAIT_MS: '300', ADMIN_PASSWORD: 'x' });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const realFetch = globalThis.fetch;
-const calls = []; let n = 0; let expiredToken = ''; let echoFirst = false; let refreshes = 0; let webhookFails = false; const refusals = [];
+const calls = []; let n = 0; let expiredToken = ''; let echoFirst = false; let refreshes = 0; let webhookFails = false; let refreshAnswer = null; const refusals = [];
 const ok = (data) => new Response(JSON.stringify({ code: 0, message: 'OK', data }));
 globalThis.fetch = async (url, opt = {}) => {
   const u = String(url);
@@ -22,6 +22,7 @@ globalThis.fetch = async (url, opt = {}) => {
   if (call.path === '/business/webhook/update/' && webhookFails) return new Response(JSON.stringify({ code: 40001, message: 'no permission' }));
   if (call.path === '/tt_user/oauth2/refresh_token/') {
     refreshes++;
+    if (refreshAnswer) return new Response(JSON.stringify(refreshAnswer));
     if (call.body.refresh_token === 'rt1' && refreshes > 1) return new Response(JSON.stringify({ code: 40002, message: 'refresh token used' }));
     return ok({ open_id: 'biz1', access_token: 'at2', refresh_token: 'rt2', expires_in: 86400, refresh_token_expires_in: 9e6 });
   }
@@ -180,4 +181,20 @@ test('an account whose messages cannot arrive is shown as needing attention', as
   assert.equal((await app('/api/tiktok/callback?code=abc&state=' + to.searchParams.get('state'))).status, 502);
   webhookFails = false;
   assert.equal((await (await app('/api/tiktok')).json()).accounts[0].problem, 'webhook');
+});
+
+test('only a refusal asks to connect again, and a good renewal takes that back', async () => {
+  const { sendTiktokText } = await import('../src/tiktok.js');
+  const problem = () => db.getTiktokAccount('biz1').problem;
+  const stale = () => db.saveTiktokAccount({ id: 'biz1', expires_at: new Date(0).toISOString() });
+  db.saveTiktokAccount({ id: 'biz1', refresh_token: 'rt2', problem: '' }); stale();
+  refreshAnswer = { code: 50000, message: 'internal error' };
+  await assert.rejects(sendTiktokText('biz1', 'conv1', 'x'));
+  assert.equal(problem(), '');
+  refreshAnswer = { code: 40002, message: 'refresh token expired' };
+  await assert.rejects(sendTiktokText('biz1', 'conv1', 'x'));
+  assert.equal(problem(), 'login');
+  refreshAnswer = null;
+  await sendTiktokText('biz1', 'conv1', 'x');
+  assert.equal(problem(), '');
 });

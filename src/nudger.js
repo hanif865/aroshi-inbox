@@ -9,11 +9,13 @@ import {
   getConversation,
   getOpenOrder,
   productsForPage,
+  saveOpenOrder,
   shopForPage,
   insertMessageIfNew,
   touchConversationOnSend,
 } from './db.js';
 import { sendTextMessage } from './graph.js';
+import { isStopping, whileBusy } from './busy.js';
 import { broadcast } from './events.js';
 import { registerOwnSend } from './ownSends.js';
 import { deliveryCharge, itemsText, mergeOrder, money, orderTotals } from './catalog.js';
@@ -52,21 +54,27 @@ async function remindOrder(c, order, shop) {
   const known = deliveryCharge(shop, order.zone) != null; // the area decides the delivery charge
   const first = firstName(c.customer_name);
   const text = `${first ? first + ', ' : ''}আপনার অর্ডারটা এখনো শেষ হয়নি: ${itemsText(order)}${known ? `, ডেলিভারিসহ মোট ${money(total)}` : ''}। নিতে চাইলে বাকিটুকু দিয়ে দিন 🙂`;
-  await sendForm({ ...getConversation(c.id), sent_by: 'nudge' }, text, order);
+  await sendForm({ ...getConversation(c.id), sent_by: 'nudge' }, text, saveOpenOrder(c.id, order)); // saving gives an old order its form
 }
 
+const OPEN = 8; const CLOSE = 23; // nobody is woken at night
+const CLOSED_HOURS = 24 - CLOSE + OPEN;
 const hourInDhaka = () => Number(new Date().toLocaleString('en-GB', { timeZone: 'Asia/Dhaka', hour: '2-digit', hour12: false }));
 
 export async function runNudgeCycle(s, { hour = hourInDhaka() } = {}) {
-  if (hour >= 23 || hour < 8) return 0; // nobody is woken at night
+  if (hour >= CLOSE || hour < OPEN) return 0;
   const now = Date.now();
   const minIso = new Date(now - Number(s.min_minutes || 12) * 60000).toISOString();
-  const maxIso = new Date(now - Number(s.max_hours || 6) * 3600000).toISOString();
+  // The closed night does not use up the limit: who stopped at 23:30 is reminded at 8.
+  const limitHours = Number(s.max_hours || 6);
+  const maxHours = limitHours > hour - OPEN ? limitHours + CLOSED_HOURS : limitHours;
+  const maxIso = new Date(now - maxHours * 3600000).toISOString();
   const candidates = getNudgeCandidates({ minIso, maxIso, limit: Number(s.batch_limit || 25) });
   if (!candidates.length) return 0;
 
   let sent = 0;
   for (const c of candidates) {
+    if (isStopping()) break;
     // The batch takes a while: skip whoever wrote or was answered since it was read.
     const fresh = getConversation(c.id);
     if (!fresh || !fresh.last_from_page || fresh.last_message_at !== c.last_message_at) continue;
@@ -77,12 +85,12 @@ export async function runNudgeCycle(s, { hour = hourInDhaka() } = {}) {
     const text = nudgeText(pickTemplate(s.templates), c.customer_name);
     try {
       if (order) {
-        await remindOrder(c, order, shopForPage(c.page_id));
+        await whileBusy(() => remindOrder(c, order, shopForPage(c.page_id)));
         sent++;
         continue;
       }
       registerOwnSend(c.id, text, 'nudge');
-      const result = await sendTextMessage(page, c.customer_id, text);
+      const result = await whileBusy(() => sendTextMessage(page, c.customer_id, text));
       const created_time = new Date().toISOString();
       // Facebook's own id, so the echo / next poll is recognised as this same message.
       const mid = (result && result.message_id) || 'nudge_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
@@ -93,8 +101,9 @@ export async function runNudgeCycle(s, { hour = hourInDhaka() } = {}) {
       sent++;
     } catch (e) {
       console.error(`[nudge] send failed for ${c.id}:`, e.message);
+    } finally {
+      await sleep(400); // gentle pacing to avoid Graph API bursts
     }
-    await sleep(400); // gentle pacing to avoid Graph API bursts
   }
   if (sent) console.log(`[nudge] sent ${sent} re-engage message(s)`);
   return sent;

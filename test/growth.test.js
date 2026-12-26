@@ -10,11 +10,11 @@ import Database from 'better-sqlite3';
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aroshi-grow-'));
 Object.assign(process.env, { DB_PATH: path.join(dir, 'inbox.db'), PORT: '0', POLLER_ENABLED: 'false', ADMIN_PASSWORD: 'x' });
 const realFetch = globalThis.fetch;
-const sent = []; let n = 0;
+const sent = []; let n = 0; let slow = 0;
 globalThis.fetch = async (url, opt = {}) => {
   if (String(url).startsWith('http://127.0.0.1')) return realFetch(url, opt);
   const body = JSON.parse(opt.body || '{}');
-  if (body.message) sent.push(body.message);
+  if (body.message) { sent.push(body.message); if (slow) await new Promise((r) => setTimeout(r, slow)); }
   return new Response(JSON.stringify({ message_id: 'm' + ++n }));
 };
 const { server } = await import('../src/server.js');
@@ -66,6 +66,51 @@ test('an unfinished order is followed up once, with the order and its form', asy
   assert.equal(sent.length, 0);
 });
 
+test('who stopped late in the evening is reminded in the morning, within the 24 hours', async () => {
+  const settings = { min_minutes: 30, max_hours: 6, batch_limit: 10, templates: 'হ্যালো {g}' };
+  chat('late', 8.5 * 60); chat('old', 25 * 60);
+  const nudged = (id) => db.getMessages(id, 9).some((m) => m.sender_type === 'nudge');
+  await runNudgeCycle(settings, { hour: 15 });
+  assert.ok(!nudged('late'), 'in the afternoon 8.5 hours is too long ago');
+  await runNudgeCycle(settings, { hour: 8 });
+  assert.ok(nudged('late'));
+  assert.ok(!nudged('old'));
+  await runNudgeCycle({ ...settings, max_hours: 168 }, { hour: 15 });
+  assert.ok(!nudged('old'), 'Facebook refuses it after 24 hours');
+  sent.length = 0;
+});
+
+test('a reminder for an order from before the form still gets a working link', async () => {
+  chat('formless', 60); draft('formless');
+  db.default.prepare(`UPDATE chat_orders SET form_code = NULL WHERE conversation_id = 'formless'`).run();
+  await runNudgeCycle({ min_minutes: 30, max_hours: 6, templates: 'x' }, { hour: 15 });
+  assert.match(sent.at(-1).attachment.payload.buttons[0].url, new RegExp('/o/' + db.getOpenOrder('formless').form_code + '$'));
+  assert.ok(db.getOpenOrder('formless').form_code);
+  db.closeOpenOrder('formless'); sent.length = 0;
+});
+
+test('stopping waits for an order being sent and for a staff message', async () => {
+  const { pauseForShutdown, placeFormOrder } = await import('../src/ai.js');
+  const busy = pauseForShutdown();
+  chat('stop', 60);
+  slow = 150;
+  assert.equal(busy(), false);
+  const order = draft('stop', { name: 'R', phone: '01712345678', address: 'x' });
+  const placing = placeFormOrder(db.getConversation('stop'), order, db.shopForPage('p1'), db.productsForPage('p1'));
+  assert.equal(busy(), true);
+  await placing;
+  assert.equal(busy(), false);
+  const writing = call('/api/conversations/stop/send', { text: 'আসছি' });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(busy(), true);
+  await writing;
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(busy(), false);
+  slow = 0; sent.length = 0;
+  db.default.prepare(`DELETE FROM chat_orders WHERE conversation_id = 'stop'`).run();
+  db.default.prepare(`DELETE FROM messages WHERE conversation_id IN ('stop', 'late', 'old', 'formless')`).run();
+});
+
 test('the report counts customers, replies, orders and where orders stop', async () => {
   chat('won', 100); draft('won', { name: 'R', phone: '01712345678', address: 'x' });
   db.confirmOpenOrder('won', { delivery: 60, total: 760, lead_note: '' });
@@ -74,6 +119,12 @@ test('the report counts customers, replies, orders and where orders stop', async
   chat('asked', 90);
   noteForTeam(db.getConversation('asked'), '❓ এজেন্ট উত্তর জানে না: কাপড় ধোয়ার নিয়ম');
   chat('ancient', 60 * 24 * 40);
+  // Cancelled afterwards, and confirmed just before the first day of the chart.
+  const setTime = (id, iso) => db.default.prepare('UPDATE chat_orders SET confirmed_at = ? WHERE conversation_id = ?').run(iso, id);
+  for (const id of ['cancelled', 'before']) { chat(id, 60 * 24 * 40); draft(id); db.confirmOpenOrder(id, { delivery: 60, total: 410, lead_note: '' }); }
+  db.updateLead(db.getLeadByConversation('cancelled').id, { status: 'cancelled' });
+  const first = new Date(Date.now() - 6 * 86_400_000).toLocaleDateString('en-CA', { timeZone: 'Asia/Dhaka' });
+  setTime('before', new Date(Date.parse(first + 'T00:00:00+06:00') - 60_000).toISOString());
   const r = await report(7);
   assert.deepEqual([r.customers, r.orders, r.sales, r.average], [5, 1, 760, 760], 'practice and old chats are left out');
   assert.equal(r.replies.bot, 5);
@@ -91,6 +142,7 @@ test('the database is copied once a day and only the last seven copies stay', as
   fs.mkdirSync(folder);
   for (let d = 1; d <= 9; d++) fs.writeFileSync(path.join(folder, `inbox-2026-01-0${d}.db`), 'x');
   fs.writeFileSync(path.join(folder, 'mine.txt'), 'x');
+  for (const day of ['2026-01-01', new Date().toISOString().slice(0, 10)]) fs.writeFileSync(path.join(folder, `inbox-${day}.db.part`), 'a copy that was cut short');
   const file = await backupToday();
   assert.equal(await backupToday(), null, 'not twice');
   const copy = new Database(file, { readonly: true });
@@ -98,6 +150,7 @@ test('the database is copied once a day and only the last seven copies stay', as
   copy.close();
   const left = fs.readdirSync(folder);
   assert.equal(left.filter((f) => f.endsWith('.db')).length, 7);
+  assert.ok(!left.some((f) => f.includes('.part')), 'half copies are cleared away');
   assert.ok(left.includes('mine.txt'), 'files it did not make stay');
 });
 
@@ -112,6 +165,16 @@ test('an answer staff teach goes into what the bot knows and off the list', asyn
   assert.equal((await call('/api/answers', { question: q.text, answer: ' ', mid: q.mid })).status, 400);
   const saved = (await call('/api/answers', { question: q.text, answer: 'হাতে ধোবেন, ঠান্ডা পানিতে', mid: q.mid })).body;
   assert.match(aiForChannel('p1').systemPrompt, /কাপড় ধোয়ার নিয়ম.*হাতে ধোবেন/s);
+  assert.ok(!/হাতে ধোবেন/.test(aiForChannel('p2').systemPrompt), 'another page sells other things');
+  const priced = await call('/api/answers', { question: 'দাম', answer: 'এটার দাম ২৫০ টাকা' });
+  assert.equal(priced.status, 400, 'prices have one place, the products');
+  assert.equal((await call('/api/answers', { id: saved.id, answer: 'হাতে ধোবেন, রোদে দেবেন না' })).status, 200);
+  assert.match(aiForChannel('p1').systemPrompt, /রোদে দেবেন না/);
+  assert.equal((await call('/api/answers', { id: saved.id, answer: 'হাতে ধোবেন, ঠান্ডা পানিতে' })).status, 200);
+  const long = [];
+  for (let i = 0; i < 30; i++) long.push((await call('/api/answers', { question: 'প্রশ্ন ' + i, answer: 'ক'.repeat(600) })));
+  assert.equal(long.at(-1).status, 400, 'they go along with every reply, so there is a limit');
+  for (const a of long.filter((x) => x.status === 200)) await call('/api/answers/' + a.body.id, null, 'DELETE');
   const now = await report(7);
   assert.deepEqual(now.questions, []);
   assert.deepEqual(now.answers.map((a) => a.answer), ['হাতে ধোবেন, ঠান্ডা পানিতে']);

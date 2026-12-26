@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { stockKey } from './catalog.js';
 import { spokenName } from './persona.js';
+import { quotedPrices } from './signals.js';
 
 export const DB_PATH = process.env.DB_PATH || './data/inbox.db';
 fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
@@ -82,6 +83,7 @@ CREATE TABLE IF NOT EXISTS answers (
   question   TEXT NOT NULL,
   answer     TEXT NOT NULL,
   mid        TEXT DEFAULT '', -- the note for the team this answers
+  page_id    TEXT DEFAULT '', -- the page it was asked on; '' is for all
   created_at TEXT
 );
 CREATE TABLE IF NOT EXISTS tiktok_app (
@@ -296,6 +298,8 @@ ensureColumn('conversations', 'is_test', 'INTEGER DEFAULT 0'); // practice mode 
 ensureColumn('conversations', 'call_as', 'TEXT');              // how this customer is addressed (আপু / ভাইয়া), only when the name made it clear
 ensureColumn('leads', 'prev_order_ids', 'TEXT');               // CRM ids of earlier orders, as ",id1,id2,"
 // Smart reply tiers: debounce/quiet-gap delay (seconds) per priority tier.
+ensureColumn('tiktok_accounts', 'problem', "TEXT DEFAULT ''");
+ensureColumn('answers', 'page_id', "TEXT DEFAULT ''");
 ensureColumn('ai_settings', 'reply_delay_new', 'INTEGER DEFAULT 12');   // new customer, no phone yet (high priority)
 ensureColumn('ai_settings', 'reply_delay_low', 'INTEGER DEFAULT 75');   // phone given / returning customer (de-prioritised ~10%)
 // Messenger webhook: verify token for the subscription handshake (shown to the user
@@ -1172,19 +1176,19 @@ export function getNudgeCandidates({ minIso, maxIso, limit = 25 }) {
     WHERE COALESCE(c.channel, 'messenger') = 'messenger'
       AND c.customer_id IS NOT NULL AND c.customer_id <> ''
       AND c.last_from_page = 1
-      AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id AND m.from_page = 0)
       AND COALESCE(c.nudge_count, 0) = 0
       AND COALESCE(c.is_test, 0) = 0 AND COALESCE(c.folder, '') = ''
       AND COALESCE(c.ai_paused, 0) = 0
       AND (c.ai_paused_until IS NULL OR c.ai_paused_until < ?)
       AND c.last_message_at <= ?
       AND c.last_message_at >= ?
+      AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id AND m.from_page = 0 AND m.created_time >= ?)
       AND (l.order_id IS NULL OR l.order_id = '')
       AND (l.status IS NULL OR l.status NOT IN ('confirmed','done','cancelled','contacted'))
       AND NOT EXISTS (SELECT 1 FROM chat_orders o WHERE o.conversation_id = c.id AND o.status = 'confirmed')
     ORDER BY c.last_message_at DESC
     LIMIT ?
-  `).all(new Date().toISOString(), minIso, maxIso, Number(limit) || 25);
+  `).all(new Date().toISOString(), minIso, maxIso, new Date(Date.now() - 23.5 * 3600_000).toISOString(), Number(limit) || 25); // Facebook allows 24 hours
 }
 
 export function markNudged(convId) {
@@ -1475,13 +1479,22 @@ export function setConversationTest(convId, on) {
 }
 
 // ---- answers staff taught the bot ----
-export const listAnswers = () => db.prepare(`SELECT id, question, answer FROM answers ORDER BY id DESC`).all();
-const MAX_ANSWERS = 100; // they all go along with every reply
-export function saveAnswer({ question, answer, mid }) {
-  const row = { question: text(question, 300), answer: text(answer, 600), mid: text(mid, 200), now: new Date().toISOString() };
+export const listAnswers = () => db.prepare(`SELECT id, question, answer, page_id FROM answers ORDER BY id DESC`).all();
+const MAX_TAUGHT = 10_000; // letters in all: they go along with every reply
+// Only what staff typed or read before saving. With an `id` that answer is changed.
+export function saveAnswer({ id, question, answer, mid }) {
+  const cur = id ? db.prepare(`SELECT * FROM answers WHERE id = ?`).get(Number(id)) : null;
+  if (id && !cur) throw new Error('এই উত্তরটা আর নেই');
+  const line = (v, max) => text(String(v ?? '').replace(/\s+/g, ' '), max);
+  const row = { question: cur ? cur.question : line(question, 300), answer: line(answer, 600) };
   if (!row.question || !row.answer) throw new Error('প্রশ্ন আর উত্তর দুটোই লিখুন');
-  if (listAnswers().length >= MAX_ANSWERS) throw new Error('১০০টা উত্তর হয়ে গেছে। পুরোনো কিছু মুছে আবার দিন।');
-  return db.prepare(`INSERT INTO answers (question, answer, mid, created_at) VALUES (@question, @answer, @mid, @now)`).run(row).lastInsertRowid;
+  if (quotedPrices(row.answer).length) throw new Error('টাকার অঙ্ক এখানে নয়। দাম প্রোডাক্টে আর ডেলিভারি চার্জ দোকানের সেটিংসে দিন, তাহলে সব জায়গায় একই থাকবে।');
+  const rest = listAnswers().filter((a) => !cur || a.id !== cur.id).reduce((n, a) => n + a.question.length + a.answer.length, 0);
+  if (rest + row.question.length + row.answer.length > MAX_TAUGHT) throw new Error('শেখানো উত্তর অনেক হয়ে গেছে। পুরোনো কিছু মুছে আবার দিন।');
+  if (cur) { db.prepare(`UPDATE answers SET answer = ? WHERE id = ?`).run(row.answer, cur.id); return cur.id; }
+  const note = getMessage(String(mid || ''));
+  return db.prepare(`INSERT INTO answers (question, answer, mid, page_id, created_at) VALUES (@question, @answer, @mid, @page_id, @now)`)
+    .run({ ...row, mid: text(mid, 200), page_id: (note && note.page_id) || '', now: new Date().toISOString() }).lastInsertRowid;
 }
 export const deleteAnswer = (id) => db.prepare(`DELETE FROM answers WHERE id = ?`).run(Number(id));
 
@@ -1493,8 +1506,10 @@ export function getReportRows(since) {
   for (const r of db.prepare(`SELECT m.sender_type AS who, COUNT(*) AS n ${inChats} AND m.from_page = 1 GROUP BY m.sender_type`).all(since)) {
     if (r.who in replies) replies[r.who] = r.n;
   }
-  const orders = (status, col) => db.prepare(`SELECT o.*, c.page_id FROM chat_orders o JOIN conversations c ON c.id = o.conversation_id
-    WHERE o.status = ? AND o.${col} >= ? AND ${REAL_CHAT}`).all(status, since).map((o) => ({ ...orderRow(o), page_id: o.page_id }));
+  const orders = (status, col) => db.prepare(`SELECT o.*, c.page_id, l.status AS lead_status, l.crm_status,
+      NOT EXISTS (SELECT 1 FROM chat_orders later WHERE later.conversation_id = o.conversation_id AND later.status = 'confirmed' AND later.id > o.id) AS newest
+    FROM chat_orders o JOIN conversations c ON c.id = o.conversation_id LEFT JOIN leads l ON l.conversation_id = o.conversation_id
+    WHERE o.status = ? AND o.${col} >= ? AND ${REAL_CHAT}`).all(status, since).map((o) => ({ ...orderRow(o), page_id: o.page_id, lead_status: o.lead_status, crm_status: o.crm_status, newest: !!o.newest }));
   return {
     customers: db.prepare(`SELECT COUNT(DISTINCT m.conversation_id) AS n ${inChats} AND m.from_page = 0`).get(since).n,
     replies,

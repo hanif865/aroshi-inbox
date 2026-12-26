@@ -2766,5 +2766,6 @@ html[data-theme="dark"] .pill.due { background: #3a2a0c; color: #ffd488; border-
 
 .report-question { padding-bottom: 12px; }
 .report-taught { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 4px; overflow-wrap: anywhere; }
+.report-taught > div { flex: 1; min-width: 0; }
 .report-taught p { margin: 2px 0 0; color: var(--text-sec); }
 .report-taught .ghost { flex-shrink: 0; }
