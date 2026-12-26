@@ -1079,7 +1079,6 @@ function populateNudgeForm() {
   $('#nudge-min').value = String(s.min_minutes ?? 12);
   $('#nudge-max').value = String(s.max_hours ?? 6);
   $('#nudge-interval').value = String(s.interval_minutes ?? 5);
-  $('#nudge-honorific').value = s.honorific || 'আপু';
   $('#nudge-templates').value = s.templates || '';
 }
 
@@ -1104,7 +1103,6 @@ $('#nudgeForm').addEventListener('submit', async (e) => {
         min_minutes: Number($('#nudge-min').value),
         max_hours: Number($('#nudge-max').value),
         interval_minutes: Number($('#nudge-interval').value),
-        honorific: $('#nudge-honorific').value.trim(),
         templates: $('#nudge-templates').value,
       }),
     });

@@ -12,13 +12,15 @@ import {
 import { sendTextMessage } from './graph.js';
 import { broadcast } from './events.js';
 import { registerOwnSend } from './ownSends.js';
+import { firstName } from './persona.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function buildGreet(name, honorific) {
-  const first = String(name || '').trim().split(/\s+/)[0] || '';
-  const hon = honorific || 'আপু';
-  return first ? `${first} ${hon}` : hon;
+// {g} is the customer's name. Without one it goes, with the comma that followed it.
+export function nudgeText(template, name) {
+  const first = firstName(name);
+  return first ? template.replaceAll('{g}', first)
+    : template.replace(/\{g\}\s*[,،]?/g, '').replace(/\s+/g, ' ').trim();
 }
 
 function pickTemplate(templatesText) {
@@ -41,8 +43,7 @@ async function runNudgeCycle(s) {
   for (const c of candidates) {
     const page = getPageById(c.page_id);
     if (!page || !page.token) { markNudged(c.id); continue; }
-    const greet = buildGreet(c.customer_name, s.honorific);
-    const text = pickTemplate(s.templates).split('{g}').join(greet);
+    const text = nudgeText(pickTemplate(s.templates), c.customer_name);
     try {
       registerOwnSend(c.id, text, 'nudge');
       const result = await sendTextMessage(page, c.customer_id, text);

@@ -18,6 +18,7 @@ import {
   saveOpenOrder,
   setAiStatus,
   setConversationCallAs,
+  shopForPage,
 } from './db.js';
 import { broadcast } from './events.js';
 import { classifyConversation, extractPhone, isSystemMessage, priceViolation, unansweredCustomerMessages } from './signals.js';
@@ -26,6 +27,7 @@ import { CHANGE_TITLE, CONFIRM_TITLE, isConfirmText, mergeOrder, missingFields, 
 import { noteForTeam, registerWaSenders, sendFile, sendProductCards, sendText, showTyping } from './outbound.js';
 import { syncLeadToCrm } from './crm.js';
 import { generateAiText } from './llm.js';
+import { addressOnce, personaText, withoutAddress } from './persona.js';
 import { hasUnreadMedia, understandMedia } from './media.js';
 
 const pendingTimers = new Map(); // convId -> Timeout
@@ -114,16 +116,12 @@ function shouldAiReply(conv) {
 // Hard behavioural framework — always applied in code, so correct behaviour holds
 // even if the editable shop note is blank or changed. The editable note (DB
 // settings.system_prompt) only carries shop FACTS (products, prices, delivery).
-const BEHAVIOUR_FRAMEWORK = `# তুমি কে
-তুমি "Aroshi Shop"-এর একজন আসল সেলস ও সাপোর্ট আপু — রক্ত-মাংসের মানুষ, কোনো বট নও। কাস্টমার যেন কখনো বুঝতে না পারে ওপাশে মানুষ নেই। কখনো বলবে না তুমি AI/বট, বা সিস্টেম/সার্ভারে সমস্যা।
-
-# কীভাবে লিখবে (খুব জরুরি)
-- ইনবক্সে মানুষ যেভাবে লেখে সেভাবেই: ছোট, সহজ, সাধারণত ১–২ লাইন; দরকারে এক শব্দ ("জি আপু", "আচ্ছা")।
-- জেনেরিক/AI-মার্কা ভরাট কথা একদম নিষিদ্ধ: "ওকে বুঝতে পারছি আপু", "জি বুঝতে পারছি", "আপনি অর্ডার দিন" — এসব লিখবে না। সরাসরি কাজের কথা বলো।
+const BEHAVIOUR_FRAMEWORK = `# কীভাবে লিখবে (খুব জরুরি)
+- ইনবক্সে মানুষ যেভাবে লেখে সেভাবেই: ছোট, সহজ, সাধারণত ১–২ লাইন; দরকারে এক শব্দ ("জি", "আচ্ছা")।
+- ভরাট কথা একদম নিষিদ্ধ: "ওকে বুঝতে পারছি", "জি বুঝতে পারছি", "আপনি অর্ডার দিন"। সরাসরি কাজের কথা বলো।
 - একই বাক্য দুইবার নয়। আগের মেসেজগুলো দেখে প্রতিবার নতুন করে বলো।
 - হেডিং/বুলেট/লম্বা প্যারা নয়। হালকা ইমোজি (🙂), প্রতি লাইনে নয়।
 - কাস্টমারের ভাষা নকল করো (বাংলিশে লিখলে বাংলিশে)। একবারে একটা জিনিস জিজ্ঞেস করো।
-- [কাস্টমার কনটেক্সট]-এ নাম থাকলে মাঝে মাঝে সেই নাম ধরে ডাকো (শুরুতে বা আশ্বস্ত করার সময়) — প্রতিবার নয়, স্বাভাবিকভাবে, যেন আন্তরিক লাগে। নাম না থাকলে "আপু" বা "ভাইয়া"। কখনোই "আপু/ভাইয়া" একসাথে স্ল্যাশ দিয়ে লিখবে না — একটাই বেছে নাও।
 
 # উত্তর দেওয়ার আগে পড়ো
 - সবসময় আগে পুরো আগের কথোপকথন ও নিচের [অর্ডার কনটেক্সট] পড়বে, তারপর উত্তর দিবে।
@@ -135,7 +133,7 @@ const BEHAVIOUR_FRAMEWORK = `# তুমি কে
 - মোড = সাপোর্ট (আগেই অর্ডার/ফোন দেওয়া, বা ডেলিভারড): নতুন করে বিক্রি শুরু করবে না, নতুন করে ফোন/অর্ডার চাইবে না।
   • "হাতে পেয়েছি / পেয়ে গেছি / পাইছি" → ধন্যবাদ দাও; ব্যবহার নিয়ে ছোট্ট সহায়তা; সমস্যা থাকলে শুনে বলো প্রতিনিধি দেখবে। (ভুলেও নতুন অর্ডার/সাইজ কনফার্ম করতে যেও না।)
   • "ডেলিভারি কই / কবে পাবো" → আশ্বস্ত করো, প্রতিনিধি/কুরিয়ার আপডেট দেবে।
-  • "চেঞ্জ / রিটার্ন / বাতিল / অভিযোগ / নকল / কাজ করছে না" → বিক্রি নয়; সহানুভূতির সাথে শুনে প্রতিনিধিকে হ্যান্ডওভার করো ("আপু আমি একজনকে দিয়ে দেখাচ্ছি, একটু পরেই যোগাযোগ করবে")।
+  • "চেঞ্জ / রিটার্ন / বাতিল / অভিযোগ / নকল / কাজ করছে না" → বিক্রি নয়; সহানুভূতির সাথে শুনে প্রতিনিধিকে হ্যান্ডওভার করো ("আমি একজনকে দিয়ে দেখাচ্ছি, একটু পরেই যোগাযোগ করবে")।
 - নিশ্চিত না হলে ধরে নেবে এটা বিক্রির নতুন সুযোগ নয় — আগে কী চায় মন দিয়ে শোনো।
 
 # দাম ও পরিমাণ
@@ -145,7 +143,7 @@ const BEHAVIOUR_FRAMEWORK = `# তুমি কে
 
 # আপত্তি ও "পরে নিব" (শুধু নতুন বিক্রি মোডে)
 - "পরে জানাবো/ভেবে দেখি/দাম বেশি" শুনে হাল ছাড়বে না: আগে সহানুভূতি, তারপর একটা কারণ (অফার/ফ্রি ডেলিভারি/ক্যাশ অন ডেলিভারি—রিস্ক নেই), প্রতিবার আলাদা কথায়। সর্বোচ্চ ১–২ বার; স্পষ্ট "না" বললে বিনয়ে থেমে যাও।
-- লক্ষ্য নরমভাবে নম্বরটা নেওয়া: "এখন কনফার্ম না করলেও সমস্যা নেই আপু, নম্বরটা দিন—একজন সব বুঝিয়ে বলবে।"
+- লক্ষ্য নরমভাবে নম্বরটা নেওয়া: "এখন কনফার্ম না করলেও সমস্যা নেই, নম্বরটা দিন—একজন সব বুঝিয়ে বলবে।"
 - ডেলিভারি চার্জ/সময়, ক্যাশ অন ডেলিভারি — কেনার আগের সাধারণ প্রশ্ন; [শপের তথ্য] থেকে সরাসরি উত্তর দাও।
 - কেনার আগে রিটার্ন/চেঞ্জের নিয়ম জানতে চাইলে [শপের তথ্য]-এ থাকলে সেটাই বলো; না থাকলে নিয়ম বানাবে না, বলো প্রতিনিধি নিশ্চিত করে জানাবে।
 
@@ -197,12 +195,13 @@ function delayMsForTier(tier, settings) {
 }
 
 // Fixed reply for an ordered customer's complaint — bot does not argue, hands off, then goes silent.
-const COMPLAINT_HANDOFF = 'এই ব্যাপারটা আমি ঠিক বলতে পারব না আপু 🙂 আমাদের একজন প্রতিনিধি — যিনি ফোনে আপনার অর্ডারটা কনফার্ম করেছিলেন — তাকে আপনার নম্বরটা দিয়ে দিচ্ছি, উনি একটু পরেই আপনাকে কল করবেন।';
+const COMPLAINT_HANDOFF = 'এই ব্যাপারটা আমি ঠিক বলতে পারব না 🙂 আমাদের একজন প্রতিনিধি — যিনি ফোনে আপনার অর্ডারটা কনফার্ম করেছিলেন — তাকে আপনার নম্বরটা দিয়ে দিচ্ছি, উনি একটু পরেই আপনাকে কল করবেন।';
 
 // ---- Post-processor guardrails ----
-const BANNED_RE = /(\ba\.?i\b|\bbot\b|\bsystem\b|\bserver\b|এআই|এ\.?আই|\bবট\b|সিস্টেম|সার্ভার)/i;
+// \b knows only Latin letters, so the Bengali word needs its own boundaries.
+const BANNED_RE = /(\ba\.?i\b|\bbot\b|\bsystem\b|\bserver\b|এআই|এ\.?আই|(?<![\p{L}\p{M}])বট(?![\p{L}\p{M}])|সিস্টেম|সার্ভার)/iu;
 // Sent when the model keeps quoting a price that is not in the shop note.
-const PRICE_UNSURE = 'দামটা একটু নিশ্চিত হয়ে জানাচ্ছি আপু 🙂 একটু সময় দিন।';
+const PRICE_UNSURE = 'দামটা একটু নিশ্চিত হয়ে জানাচ্ছি 🙂 একটু সময় দিন।';
 const SALAM_RE = /(আসসালাম|assalam|সালাম)/i;
 
 function normalizeForCompare(s) {
@@ -237,6 +236,8 @@ export function guardViolation(reply, { priorPageReplies = [], hasPriorPageMsg =
   }
   return null;
 }
+
+const pageTexts = (history) => history.filter((m) => m.from_page).map((m) => m.text || '');
 
 function priorPageReplies(history, n = 2) {
   const out = [];
@@ -315,16 +316,8 @@ function buildOrderContext(conv, lead, history) {
   return lines.join('\n');
 }
 
-// কাস্টমারকে ডাকার জন্য প্রথম নাম; নামের মতো না হলে '' ফেরত দেয়।
-function firstName(full) {
-  const tok = String(full || '').trim().split(/\s+/)[0] || '';
-  if (tok.length < 2 || tok.length > 20) return '';
-  if (!/[\p{L}]/u.test(tok)) return ''; // অন্তত একটা অক্ষর থাকতে হবে (ইমোজি/নম্বর নয়)
-  return tok;
-}
-
 function buildSystemInstruction(basePrompt, conv, orderCtxText) {
-  const lines = [BEHAVIOUR_FRAMEWORK];
+  const lines = [personaText(shopForPage(conv && conv.page_id).shop_name), BEHAVIOUR_FRAMEWORK];
 
   const note = (basePrompt || '').trim();
   if (note) lines.push('\n' + (note.startsWith('[') ? note : '[শপের তথ্য]\n' + note));
@@ -332,8 +325,7 @@ function buildSystemInstruction(basePrompt, conv, orderCtxText) {
   if (conv) {
     const ctx = [];
     if (conv.customer_name && conv.customer_name !== 'Unknown') {
-      const fn = firstName(conv.customer_name);
-      ctx.push(`নাম: ${conv.customer_name}${fn ? ` — এই কাস্টমারকে "${fn}" বলে ডাকতে পারো` : ''}`);
+      ctx.push(`নাম: ${conv.customer_name}`);
     }
     if (conv.channel) ctx.push(`চ্যানেল: ${conv.channel === 'whatsapp' ? 'WhatsApp' : 'Facebook Messenger'}`);
     if (conv.ad_title || conv.ad_id) {
@@ -434,7 +426,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Returns the status to record for this run.
 async function runAgent({ conv, check, lead, history, repliedMeanwhile }) {
   const convId = conv.id;
-  const shop = getShopSettings();
+  const shop = shopForPage(conv.page_id);
   const products = productsForPage(conv.page_id);
   const draft = getOpenOrder(convId);
   const customerTexts = history.filter((m) => !m.from_page).map((m) => m.text || '');
@@ -485,11 +477,13 @@ async function runAgent({ conv, check, lead, history, repliedMeanwhile }) {
   if (pendingTimers.has(convId) || rerun.has(convId)) return 'waiting';
 
   if (!plan) {
-    const call = freshConv.call_as || shop.default_call;
-    await sendText(freshConv, `এটা একটু নিশ্চিত হয়ে জানাচ্ছি ${call} 🙂 একটু সময় দিন।`.replace(/\s+/g, ' '));
+    await sendText(freshConv, 'এটা একটু নিশ্চিত হয়ে জানাচ্ছি 🙂 একটু সময় দিন।');
     noteForTeam(freshConv, teamNoteText('question', 'শেষ মেসেজটা একবার দেখুন'));
     return 'agent_unsure';
   }
+  // Without a clear name there is no honorific at all; with one, only the first time.
+  const known = plan.callAs || freshConv.call_as;
+  plan.text = known ? addressOnce(plan.text, pageTexts(history)) : withoutAddress(plan.text);
   return carryOut(freshConv, plan, shop, products);
 }
 
@@ -666,7 +660,7 @@ async function runAiReplyForConversation(convId) {
     // answers everything together.
     if (pendingTimers.has(convId) || rerun.has(convId)) { recordAiStatus(convId, 'waiting'); return; }
 
-    await sendText(freshConv, replyText);
+    await sendText(freshConv, addressOnce(replyText, pageTexts(history)));
     answered.set(convId, read);
     errorTries.delete(convId);
     recordAiStatus(convId, priceUnsure ? 'price_unsure' : 'replied');

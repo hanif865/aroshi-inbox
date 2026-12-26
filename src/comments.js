@@ -4,7 +4,7 @@
 // comment_mode: 'off', 'review' (staff press send) or 'auto'.
 import {
   addComment, claimComment, commentsOnPost, getComment, getPageById, getPost, getShopSettings,
-  getUnfinishedComments, insertMessageIfNew, productsForPage, savePost, setMessageContent, touchConversationOnSend, updateComment,
+  getUnfinishedComments, insertMessageIfNew, productsForPage, savePost, setMessageContent, shopForPage, touchConversationOnSend, updateComment,
 } from './db.js';
 import { FALSE_ORDER_RE, offerIssue } from './agent.js';
 import { aiForChannel, guardViolation } from './ai.js';
@@ -15,6 +15,7 @@ import { generateAiText } from './llm.js';
 import { imageFromUrl, matchPicture } from './media.js';
 import { cardsOf, priceList, publicCards } from './outbound.js';
 import { registerOwnMid } from './ownSends.js';
+import { addressOnce, withoutAddress } from './persona.js';
 import { syncOneConversation } from './poller.js';
 import { extractPhone } from './signals.js';
 
@@ -40,7 +41,7 @@ const PROMPT = `তুমি "{shop}" ফেসবুক পেজের হয�
 - team: অভিযোগ, রাগ, আগের অর্ডারের সমস্যা, বা যার উত্তর নিচের তথ্যে নেই। public_reply-তে তর্ক নয়: ভদ্রভাবে বলো ইনবক্সে জানাতে, টিম দেখবে।
 
 # public_reply (সবাই দেখবে)
-- এক-দুই ছোট বাক্য, কাস্টমারের ভাষায়, সরাসরি যা জানতে চেয়েছে তার উত্তর। "{call}" বলে সম্বোধন করতে পারো।
+- এক-দুই ছোট বাক্য, কাস্টমারের ভাষায়, সরাসরি যা জানতে চেয়েছে তার উত্তর। কমেন্টকারীর নাম স্পষ্ট মেয়ের হলে একবার "আপু", স্পষ্ট ছেলের হলে একবার "ভাইয়া" বলতে পারো; নইলে কোনো সম্বোধন নয়।
 - দাম চাইলে: পোস্টে একটা পণ্য হলে তার দাম, অনেকগুলো হলে শুধু দামের রেঞ্জ বলো। আলাদা একটা পণ্যের কথা বললে সেটার দাম।
 - ইনবক্সে মেসেজ পাঠানো হয়েছে এ কথা লিখবে না; মেসেজ সত্যিই গেলে সিস্টেম নিজে যোগ করবে।
 - ফোন নম্বর, ঠিকানা বা কারও অর্ডারের তথ্য কখনো লিখবে না, চাইবেও না।
@@ -63,7 +64,7 @@ const rangeText = (products) => {
 function promptFor({ shop, note, products, postProducts, postText, earlier }) {
   const charge = (zone) => { const n = deliveryCharge(shop, zone); return n == null ? 'জানা নেই' : n ? money(n) : 'ফ্রি'; };
   return [
-    PROMPT.replaceAll('{shop}', shop.shop_name).replaceAll('{call}', shop.default_call || 'আপু'),
+    PROMPT.replaceAll('{shop}', shop.shop_name),
     '[ক্যাটালগ]\n' + products.map((p) => [
       `${productRef(p)} | ${p.name} | ${priceText(p)}`, p.in_stock ? 'স্টকে আছে' : 'স্টক শেষ',
       p.sizes.length && 'সাইজ: ' + p.sizes.join(', '), p.colors.length && 'রং: ' + p.colors.join(', '),
@@ -81,10 +82,10 @@ function promptFor({ shop, note, products, postProducts, postText, earlier }) {
 
 // Decides what to answer. Sends nothing. Returns
 // { action, publicText, products, dm } or null when no safe answer came out.
-export async function planComment({ text, postText, postProductIds, pageId, earlier = [] }) {
+export async function planComment({ text, userName = '', postText, postProductIds, pageId, earlier = [] }) {
   const ai = aiForChannel(pageId);
   if (!ai.apiKey) throw new Error('AI API Key সেট নেই');
-  const shop = getShopSettings();
+  const shop = shopForPage(pageId);
   const all = productsForPage(pageId);
   const postProducts = all.filter((p) => postProductIds.includes(p.id));
   const shortlist = searchProducts(all, text + ' ' + postText);
@@ -109,12 +110,13 @@ export async function planComment({ text, postText, postProductIds, pageId, earl
     try {
       out = JSON.parse(await generateAiText({
         ...ai, systemPrompt, temperature, schema: SCHEMA,
-        messages: [{ role: 'user', content: '[কমেন্ট]\n' + text + feedback }],
+        messages: [{ role: 'user', content: `${userName ? `[কমেন্টকারীর নাম] ${userName}\n` : ''}[কমেন্ট]\n${text}${feedback}` }],
       }));
     } catch (e) { if (e instanceof SyntaxError) continue; throw e; }
     if (out.action === 'ignore') return { action: 'ignore', publicText: '', products: [], dm: '' };
-    const publicText = String(out.public_reply || '').normalize('NFC').trim().slice(0, 500);
-    const dm = String(out.dm || '').normalize('NFC').trim().slice(0, 900);
+    const address = userName ? (t) => addressOnce(t, []) : withoutAddress;
+    const publicText = address(String(out.public_reply || '')).slice(0, 500);
+    const dm = address(String(out.dm || '')).slice(0, 900);
     const issue = issueWith(publicText) || (dm && issueWith(dm));
     if (!issue) {
       const picked = (Array.isArray(out.products) ? out.products : [])
@@ -156,7 +158,7 @@ async function draft(c) {
   const post = await loadPost(page, c.post_id);
   const others = commentsOnPost(c.post_id).filter((x) => x.id !== c.id && x.status === 'replied');
   const plan = await planComment({
-    text: c.text, postText: post.message, postProductIds: post.product_ids, pageId: c.page_id,
+    text: c.text, userName: c.user_name, postText: post.message, postProductIds: post.product_ids, pageId: c.page_id,
     earlier: others.slice(0, 5).map((x) => x.public_text).filter(Boolean),
   });
   // Writing took a while: it may have been answered, ignored or deleted meanwhile.

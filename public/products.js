@@ -64,7 +64,7 @@ async function setAgentMode(mode) {
 }
 
 const SHOP_FIELDS = {
-  'shop-name': 'shop_name', 'shop-call': 'default_call', 'shop-d1': 'delivery_dhaka', 'shop-d2': 'delivery_outside',
+  'shop-name': 'shop_name', 'shop-d1': 'delivery_dhaka', 'shop-d2': 'delivery_outside',
   'shop-t1': 'time_dhaka', 'shop-t2': 'time_outside', 'shop-pay': 'payment_text',
 };
 function fillShopForm() {

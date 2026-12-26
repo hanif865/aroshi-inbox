@@ -39,7 +39,7 @@ globalThis.fetch = async (url, opt = {}) => {
   return json({ message_id: 'm' + ++n });
 };
 const BLANK = {
-  reply: '', call_as: 'unknown', show_products: [], media: 'none', media_product: '', ask: 'none', ask_product: '',
+  reply: '', call_as: 'আপু', show_products: [], media: 'none', media_product: '', ask: 'none', ask_product: '',
   action: 'none', order: { items: [], name: '', phone: '', address: '', zone: 'unknown', note: '' }, team_note: '',
 };
 
@@ -94,6 +94,12 @@ test('shows cards with catalogue prices, after seen and typing', async () => {
   assert.equal(out[1].cards[0].buttons[0].payload, 'AI_WANT:' + belt.id);
   assert.deepEqual(actions, ['mark_seen', 'typing_on']);
   assert.match(calls[0].messages[0].content, /P1 \| স্লিমিং বেল্ট/);
+});
+
+test('a name that does not show who it is gets no honorific, whatever the model wrote', async () => {
+  thread('a0', { customer_name: 'Sky Blue' });
+  const out = await says('a0', 'আছে?', { reply: 'জি আপু, আছে', call_as: 'unknown' });
+  assert.equal(out[0].text, 'জি, আছে');
 });
 
 test('falls back to text when Facebook refuses the cards', async () => {
@@ -169,7 +175,7 @@ test('invented prices, discounts, orders and details never reach the customer', 
   assert.match(calls[1].messages.at(-1).content, /ক্যাটালগে নেই/);
 
   out = await says('e', 'ছাড় আছে?', { reply: 'আজ ২০% ছাড় আছে' }, { reply: 'ডেলিভারি ফ্রি আপু' }, { reply: 'এই দামটাই সেরা আপু' });
-  assert.equal(out[0].text, 'এই দামটাই সেরা আপু');
+  assert.equal(out[0].text, 'এই দামটাই সেরা', 'and আপু is not said a second time');
 
   out = await says('e', 'নিব', { reply: 'আপনার অর্ডার কনফার্ম হয়েছে', action: 'confirm_order' });
   assert.match(out[0].text, /নিশ্চিত হয়ে জানাচ্ছি/);

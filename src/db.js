@@ -3,6 +3,7 @@ import Database from 'better-sqlite3';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spokenName } from './persona.js';
 
 const DB_PATH = process.env.DB_PATH || './data/inbox.db';
 fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
@@ -260,7 +261,7 @@ ensureColumn('crm_settings', 'sc_webhook_secret', 'TEXT');
 ensureColumn('conversations', 'last_nudge_at', 'TEXT');
 ensureColumn('conversations', 'nudge_count', 'INTEGER DEFAULT 0');
 ensureColumn('conversations', 'is_test', 'INTEGER DEFAULT 0'); // practice mode answers only these; never sent to the CRM
-ensureColumn('conversations', 'call_as', 'TEXT');              // how this customer is addressed (আপু / স্যার …)
+ensureColumn('conversations', 'call_as', 'TEXT');              // how this customer is addressed (আপু / ভাইয়া), only when the name made it clear
 ensureColumn('leads', 'prev_order_ids', 'TEXT');               // CRM ids of earlier orders, as ",id1,id2,"
 // Smart reply tiers: debounce/quiet-gap delay (seconds) per priority tier.
 ensureColumn('ai_settings', 'reply_delay_new', 'INTEGER DEFAULT 12');   // new customer, no phone yet (high priority)
@@ -1002,16 +1003,10 @@ export function saveCrmSettings(fields = {}) {
 
 // ---- Re-engage nudge settings + candidate selection ----
 const DEFAULT_NUDGE_TEMPLATES = [
-  'হ্যালো {g} 🙂 আমাদের স্লিমিং বেল্টটা নিয়ে কিছু জানার ছিল? আমি আছি, নিশ্চিন্তে বলুন 🌸',
-  '{g}, একটু আগে কথা হচ্ছিল 🙂 বেল্টটা নিয়ে কোনো প্রশ্ন থাকলে বলুন, বুঝিয়ে দিচ্ছি।',
-  '{g} 🌸 বেল্টটা নেবেন কি ভাবছেন? সাইজ বা দাম নিয়ে কিছু জানার থাকলে বলুন।',
-  '{g} 🙂 আপনি তো বেল্টটার ব্যাপারে জানতে চাইছিলেন—এখনো কিছু জানার আছে কি?',
-  'হ্যালো {g} 💕 চাইলে আপনার জন্য সাইজটা মিলিয়ে দিতে পারি, একটু বলবেন?',
-  '{g}, কোনো দ্বিধা থাকলে আমাকে বলুন 🙂 সব খুলে বলছি, তারপর সিদ্ধান্ত নেবেন।',
-  '{g} 🌸 আমাদের অফারটা কিন্তু এখনো চলছে—নিতে চাইলে বলুন, অর্ডারটা রেডি করে দিই।',
-  'হ্যালো {g} 💪 অনেকেই নিচ্ছেন আর ভালো রেজাল্ট পাচ্ছেন; আপনিও চাইলে আজই অর্ডার করে দিতে পারি।',
-  '{g} 🙂 দাম বা ডেলিভারি নিয়ে কোনো প্রশ্ন থাকলে বলুন—ডেলিভারি কিন্তু ফ্রি 🌸',
-  '{g}, এখনো ভাবছেন? 🙂 অফার থাকতে থাকতে নিয়ে নিন, পরে দাম বেড়ে যেতে পারে।',
+  'হ্যালো {g} 🙂 আর কিছু জানার ছিল? নিশ্চিন্তে বলুন।',
+  '{g}, একটু আগে কথা হচ্ছিল 🙂 কোনো প্রশ্ন থাকলে বলুন, বুঝিয়ে দিচ্ছি।',
+  '{g}, সাইজ বা দাম নিয়ে কিছু জানার থাকলে বলতে পারেন।',
+  'হ্যালো {g} 🙂 নিতে চাইলে শুধু বলুন, অর্ডারটা আমি গুছিয়ে দিচ্ছি।',
 ].join('\n');
 
 function ensureNudgeSettingsRow() {
@@ -1040,7 +1035,6 @@ export function getNudgeSettingsPublic() {
     max_hours: Number(s.max_hours ?? 6),
     interval_minutes: Number(s.interval_minutes ?? 5),
     batch_limit: Number(s.batch_limit ?? 25),
-    honorific: s.honorific || 'আপু',
     templates: s.templates || '',
   };
 }
@@ -1052,13 +1046,12 @@ export function saveNudgeSettings(fields = {}) {
   const maxHours = fields.max_hours !== undefined ? Math.max(1, Math.min(168, Number(fields.max_hours) || 6)) : cur.max_hours;
   const intervalMinutes = fields.interval_minutes !== undefined ? Math.max(1, Math.min(120, Number(fields.interval_minutes) || 5)) : cur.interval_minutes;
   const batchLimit = fields.batch_limit !== undefined ? Math.max(1, Math.min(200, Number(fields.batch_limit) || 25)) : cur.batch_limit;
-  const honorific = fields.honorific !== undefined ? (String(fields.honorific).trim() || 'আপু') : cur.honorific;
   const templates = fields.templates !== undefined ? String(fields.templates) : cur.templates;
   db.prepare(`
     UPDATE nudge_settings
-    SET enabled = ?, min_minutes = ?, max_hours = ?, interval_minutes = ?, batch_limit = ?, honorific = ?, templates = ?, updated_at = ?
+    SET enabled = ?, min_minutes = ?, max_hours = ?, interval_minutes = ?, batch_limit = ?, templates = ?, updated_at = ?
     WHERE id = 1
-  `).run(enabled, minMinutes, maxHours, intervalMinutes, batchLimit, honorific, templates, new Date().toISOString());
+  `).run(enabled, minMinutes, maxHours, intervalMinutes, batchLimit, templates, new Date().toISOString());
   return getNudgeSettingsPublic();
 }
 
@@ -1098,6 +1091,13 @@ export function getShopSettings() {
   return db.prepare(`SELECT * FROM shop_settings WHERE id = 1`).get();
 }
 
+// The same settings under the name of the page the customer is actually writing to.
+export function shopForPage(pageId) {
+  const shop = getShopSettings();
+  const page = pageId ? getPageById(pageId) : null;
+  return { ...shop, shop_name: spokenName(page && page.name) || shop.shop_name };
+}
+
 const text = (v, max = 200) => String(v ?? '').normalize('NFC').trim().slice(0, max);
 const BN_NUM = '০১২৩৪৫৬৭৮৯';
 const toNumber = (v) => {
@@ -1114,7 +1114,7 @@ function chargeOf(v) {
 export function saveShopSettings(f = {}) {
   const cur = getShopSettings();
   const next = { ...cur };
-  for (const k of ['shop_name', 'default_call', 'time_dhaka', 'time_outside', 'payment_text']) {
+  for (const k of ['shop_name', 'time_dhaka', 'time_outside', 'payment_text']) {
     if (k in f) next[k] = text(f[k], 80);
   }
   next.shop_name ||= 'Aroshi Shop';
@@ -1128,7 +1128,7 @@ export function saveShopSettings(f = {}) {
     if (missing.length) throw new Error('আগে এগুলো ঠিক করুন: ' + missing.join(', '));
   }
   db.prepare(`
-    UPDATE shop_settings SET agent_mode = @agent_mode, shop_name = @shop_name, default_call = @default_call,
+    UPDATE shop_settings SET agent_mode = @agent_mode, shop_name = @shop_name,
       delivery_dhaka = @delivery_dhaka, delivery_outside = @delivery_outside, time_dhaka = @time_dhaka,
       time_outside = @time_outside, payment_text = @payment_text, public_url = @public_url, comment_mode = @comment_mode, updated_at = @updated_at
     WHERE id = 1

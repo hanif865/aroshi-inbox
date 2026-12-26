@@ -23,7 +23,7 @@ let answer = {}; let look = {}; let voice = ''; let voiceFails = false;
 let n = 0;
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
 const ORDER = { items: [], name: '', phone: '', address: '', zone: 'unknown', note: '' };
-const BLANK = { reply: 'জি আপু', call_as: 'unknown', show_products: [], media: 'none', media_product: '', ask: 'none', ask_product: '', action: 'none', team_note: '' };
+const BLANK = { reply: 'জি আপু', call_as: 'আপু', show_products: [], media: 'none', media_product: '', ask: 'none', ask_product: '', action: 'none', team_note: '' };
 globalThis.fetch = async (url, opt = {}) => {
   const u = String(url);
   if (u.includes('audio/transcriptions')) {
