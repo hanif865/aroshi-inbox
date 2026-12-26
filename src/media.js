@@ -9,6 +9,7 @@ import { broadcast } from './events.js';
 import { generateAiText, transcribe } from './llm.js';
 import { PRODUCT_DIR, UPLOAD_DIR, mimeOfFile } from './outbound.js';
 import { priceText, productRef, searchProducts } from './catalog.js';
+import { fetchTrusted } from './security.js';
 import { mediaKind } from './signals.js';
 
 const MAX_FILE = 10 * 1024 * 1024;
@@ -17,7 +18,6 @@ const MAX_COMPARE = 12;                // catalogue photos sent along with one p
 const MAX_PER_RUN = 5;
 const MAX_TRIES = 2;
 const MAX_AGE_MS = 24 * 3600_000;
-const FACEBOOK_FILE = /(^|\.)(fbcdn\.net|fbsbx\.com|facebook\.com)$/;
 
 const tries = new Map(); // mid -> failed attempts
 
@@ -27,10 +27,7 @@ async function readFile(url) {
   if (url.startsWith('/api/uploads/')) {
     return fs.readFileSync(path.join(UPLOAD_DIR, path.basename(decodeURIComponent(url))));
   }
-  const u = new URL(url);
-  if (u.protocol !== 'https:' || !FACEBOOK_FILE.test(u.hostname)) throw new Error('অচেনা ঠিকানার ফাইল');
-  const res = await fetch(u, { signal: AbortSignal.timeout(20_000) });
-  if (!res.ok) throw new Error('ফাইল নামানো যায়নি (' + res.status + ')');
+  const res = await fetchTrusted(url);
   return Buffer.from(await res.arrayBuffer());
 }
 

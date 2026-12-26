@@ -85,7 +85,8 @@ import {
   startWhatsApp,
 } from './whatsapp.js';
 import { getPages as bootstrapPages } from './config.js';
-import { makeToken, validToken, checkPassword, COOKIE_MAX_AGE } from './auth.js';
+import { makeToken, validToken, checkPassword, passwordIsSet, COOKIE_MAX_AGE } from './auth.js';
+import { limiter, sameSecret, securityHeaders, setFileHeaders, typeOfName } from './security.js';
 import { registerSseClient, broadcast } from './events.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -93,6 +94,9 @@ const DB_PATH = process.env.DB_PATH || './data/inbox.db';
 const UPLOAD_DIR = path.join(path.dirname(path.resolve(DB_PATH)), 'uploads');
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 1); // one reverse proxy in front: its X-Forwarded-* say who is really calling
+app.use(securityHeaders);
 app.use(express.json({ limit: '1mb', verify: (req, _res, buf) => { req.rawBody = buf; } }));
 app.use(cookieParser());
 
@@ -101,11 +105,15 @@ const needAuth = (req, res, next) =>
   authed(req) ? next() : res.status(401).json({ error: 'unauthorized' });
 
 // ---- auth ----
+const wrongPasswords = limiter({ max: 10, windowMs: 15 * 60_000 });
 app.post('/api/login', (req, res) => {
+  if (wrongPasswords.blocked(req.ip)) return res.status(429).json({ error: 'অনেকবার ভুল পাসওয়ার্ড দেওয়া হয়েছে। ১৫ মিনিট পরে আবার চেষ্টা করুন।' });
   if (checkPassword((req.body && req.body.password) || '')) {
-    res.cookie('sess', makeToken(), { httpOnly: true, sameSite: 'lax', maxAge: COOKIE_MAX_AGE });
+    wrongPasswords.clear(req.ip);
+    res.cookie('sess', makeToken(), { httpOnly: true, sameSite: 'lax', secure: req.secure, maxAge: COOKIE_MAX_AGE });
     return res.json({ ok: true });
   }
+  wrongPasswords.hit(req.ip);
   return res.status(401).json({ error: 'ভুল পাসওয়ার্ড' });
 });
 app.post('/api/logout', (req, res) => { res.clearCookie('sess'); res.json({ ok: true }); });
@@ -402,7 +410,7 @@ app.post('/api/webhook/referral', (req, res) => {
   try {
     const secret = getAiSettingsRaw().referral_secret || '';
     const supplied = String(req.headers['x-webhook-secret'] || req.query.secret || '').trim();
-    if (!secret || supplied !== secret) {
+    if (!sameSecret(supplied, secret)) {
       return res.status(401).json({ error: 'invalid webhook secret' });
     }
     const body = req.body || {};
@@ -440,7 +448,7 @@ app.post('/api/webhook/referral', (req, res) => {
 app.post('/api/webhook/safecommerce', (req, res) => {
   const secret = (getCrmSettingsRaw().sc_webhook_secret || '').trim();
   const supplied = String(req.headers['x-webhook-secret'] || req.query.secret || '').trim();
-  if (!secret || supplied !== secret) {
+  if (!sameSecret(supplied, secret)) {
     return res.status(401).json({ error: 'invalid webhook secret' });
   }
   // Acknowledge immediately, then process (sends a Messenger message).
@@ -459,7 +467,7 @@ app.get('/api/webhook/messenger', (req, res) => {
   const mode = req.query['hub.mode'];
   const token = req.query['hub.verify_token'];
   const challenge = req.query['hub.challenge'];
-  if (mode === 'subscribe' && verifyToken && token === verifyToken) {
+  if (mode === 'subscribe' && sameSecret(token, verifyToken)) {
     return res.status(200).send(String(challenge || ''));
   }
   return res.sendStatus(403);
@@ -781,6 +789,7 @@ app.get('/api/uploads/:name', needAuth, (req, res) => {
   if (!safe || safe.includes('..')) return res.status(400).end();
   const full = path.join(UPLOAD_DIR, safe);
   if (!fs.existsSync(full)) return res.status(404).end();
+  setFileHeaders(res, typeOfName(safe));
   res.setHeader('Cache-Control', 'private, max-age=604800');
   res.sendFile(full);
 });
@@ -880,7 +889,7 @@ app.get('/api/leads', needAuth, (req, res) => {
 
 app.patch('/api/leads/:id', needAuth, (req, res) => {
   const id = Number(req.params.id);
-  updateLead(id, req.body || {});
+  try { updateLead(id, req.body || {}); } catch (e) { return res.status(400).json({ error: e.message }); }
   broadcast('lead', { id });
   res.json({ ok: true });
   // After a lead edit (e.g. address just filled in), auto-create the CRM order if eligible.
@@ -926,7 +935,8 @@ app.get('/api/leads.csv', needAuth, (req, res) => {
     return id || '';
   };
   const cols = ['id', 'page', 'customer_name', 'phone', 'address', 'ad_title', 'ad_id', 'status', 'note', 'last_message_at'];
-  const esc = (v) => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+  // Excel runs a cell that starts with one of these as a formula; a leading ' keeps it text.
+  const esc = (v) => '"' + String(v == null ? '' : v).replace(/^(?=[=+\-@\t\r])/, "'").replace(/"/g, '""') + '"';
   const lines = [cols.join(',')];
   for (const r of rows) {
     const row = { ...r, page: nameOf(r.page_id) };
@@ -943,7 +953,7 @@ app.get('/api/media', needAuth, async (req, res) => {
     const u = req.query.u;
     if (!u) return res.status(400).end();
     const { buffer, contentType } = await fetchMedia(u);
-    res.setHeader('Content-Type', contentType);
+    setFileHeaders(res, contentType);
     res.setHeader('Cache-Control', 'private, max-age=86400');
     res.send(buffer);
   } catch (e) {
@@ -951,8 +961,21 @@ app.get('/api/media', needAuth, async (req, res) => {
   }
 });
 
+// ---- health check (for Docker / uptime monitors) ----
+app.get('/healthz', (_req, res) => {
+  try { countPages(); res.json({ ok: true }); } catch { res.status(503).json({ ok: false }); }
+});
+
 // ---- static frontend ----
 app.use(express.static(path.join(__dirname, '..', 'public')));
+
+// Whatever went wrong above: a short answer for the browser, the details only in the log.
+app.use((err, req, res, _next) => {
+  const status = Number(err.status) || 500;
+  if (status >= 500) console.error(`[http] ${req.method} ${req.path}:`, err);
+  if (res.headersSent) return res.end();
+  res.status(status).json({ error: status === 413 ? 'ফাইলটা বেশি বড়' : status < 500 ? 'অনুরোধটা ঠিক নয়' : 'সার্ভারে সমস্যা হয়েছে, আবার চেষ্টা করুন' });
+});
 
 // One-time bootstrap: if no pages exist yet, seed from pages.json / env (if any).
 function seedPages() {
@@ -966,10 +989,10 @@ function seedPages() {
   }
 }
 
-const PORT = Number(process.env.PORT) || 8080;
-app.listen(PORT, () => {
-  console.log(`Aroshi Inbox চলছে: http://localhost:${PORT}`);
-  if (!process.env.ADMIN_PASSWORD) {
+const PORT = Number(process.env.PORT || 8080);
+export const server = app.listen(PORT, () => {
+  console.log(`Aroshi Inbox চলছে: http://localhost:${server.address().port}`);
+  if (!passwordIsSet) {
     console.warn('⚠️  ADMIN_PASSWORD সেট করা নেই — কেউ লগইন করতে পারবে না।');
   }
   seedPages();

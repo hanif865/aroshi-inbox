@@ -598,11 +598,14 @@ export function getLeadByConversation(convId) {
   return db.prepare(`SELECT * FROM leads WHERE conversation_id = ?`).get(String(convId || ''));
 }
 
+export const LEAD_STATUSES = ['new', 'contacted', 'confirmed', 'done', 'cancelled'];
 export function updateLead(id, fields) {
   const allowed = ['customer_name', 'phone', 'address', 'note', 'status', 'qty', 'unit_price', 'size', 'color'];
   const sets = [];
   const args = [];
+  if ('status' in fields && !LEAD_STATUSES.includes(fields.status)) throw new Error('অর্ডারের অবস্থাটা চেনা যায়নি');
   for (const k of allowed) {
+    if (k in fields && fields[k] !== null && typeof fields[k] === 'object') throw new Error('তথ্যের ধরন ঠিক নয়');
     if (k in fields) { sets.push(`${k} = ?`); args.push(fields[k]); }
   }
   if (!sets.length) return;

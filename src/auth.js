@@ -1,13 +1,31 @@
-// Minimal cookie-based admin auth (single shared password).
+// Cookie-based admin auth (single shared password).
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { sameSecret } from './security.js';
 
-const SECRET = process.env.SESSION_SECRET || 'dev-secret-change-me';
-const ADMIN = process.env.ADMIN_PASSWORD || '';
-const MAX_AGE_MS = 7 * 24 * 3600 * 1000;
+// Values printed in this public repo protect nothing, so they count as "not set".
+const PUBLISHED = ['dev-secret-change-me', 'change-this-to-a-long-random-string', 'change-this-to-a-strong-password'];
+const own = (v) => (v && !PUBLISHED.includes(v) ? v : '');
 
-function sign(value) {
-  return crypto.createHmac('sha256', SECRET).update(value).digest('base64url');
+const ADMIN = own(process.env.ADMIN_PASSWORD);
+export const passwordIsSet = !!ADMIN;
+
+// Without a SESSION_SECRET one is made up once and kept next to the database.
+function sessionSecret() {
+  if (own(process.env.SESSION_SECRET)) return process.env.SESSION_SECRET;
+  const file = path.join(path.dirname(path.resolve(process.env.DB_PATH || './data/inbox.db')), 'session_secret');
+  try { return fs.readFileSync(file, 'utf8'); } catch { /* first start */ }
+  const secret = crypto.randomBytes(32).toString('hex');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, secret, { mode: 0o600 });
+  return secret;
 }
+const SECRET = sessionSecret();
+export const COOKIE_MAX_AGE = 7 * 24 * 3600 * 1000;
+
+// The password is part of the key: changing it signs everyone out.
+const sign = (value) => crypto.createHmac('sha256', SECRET + '\n' + ADMIN).update(value).digest('base64url');
 
 export function makeToken() {
   const issued = String(Date.now());
@@ -17,20 +35,11 @@ export function makeToken() {
 export function validToken(tok) {
   if (!tok || typeof tok !== 'string') return false;
   const [issued, sig] = tok.split('.');
-  if (!issued || !sig) return false;
-  const expected = sign(issued);
-  // constant-time compare
-  const a = Buffer.from(sig);
-  const b = Buffer.from(expected);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
-  return Date.now() - Number(issued) < MAX_AGE_MS;
+  return !!issued && sameSecret(sig, sign(issued)) && Date.now() - Number(issued) < COOKIE_MAX_AGE;
 }
 
-export function checkPassword(pw) {
-  if (!ADMIN) return false;
-  const a = Buffer.from(String(pw));
-  const b = Buffer.from(ADMIN);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
-}
+export const checkPassword = (pw) => sameSecret(pw, ADMIN);
 
-export const COOKIE_MAX_AGE = MAX_AGE_MS;
+// Signs short values for links handed to customers (order form). `kind` keeps one sort of
+// link from being accepted as another.
+export const signLink = (kind, value) => crypto.createHmac('sha256', SECRET).update(kind + '\n' + value).digest('base64url').slice(0, 32);

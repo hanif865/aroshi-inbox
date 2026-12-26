@@ -1,6 +1,7 @@
 // Thin wrapper around the Facebook Graph API (Messenger), per page.
 import { GRAPH_VERSION } from './config.js';
 import { OWN_TAG } from './ownSends.js';
+import { fetchTrusted } from './security.js';
 
 const V = GRAPH_VERSION;
 const BASE = 'https://graph.facebook.com';
@@ -218,8 +219,7 @@ export async function sendMediaMessage(page, psid, { buffer, filename, mimeType 
 
 // Stream a remote media URL through our server (avoids CORS / referrer issues).
 export async function fetchMedia(u) {
-  const res = await fetch(u);
-  if (!res.ok) throw new Error('media ' + res.status);
+  const res = await fetchTrusted(u);
   const buf = Buffer.from(await res.arrayBuffer());
   return { buffer: buf, contentType: res.headers.get('content-type') || 'application/octet-stream' };
 }
