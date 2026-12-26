@@ -1,6 +1,7 @@
 // What an outsider (or a customer) could try against the running server.
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -125,4 +126,30 @@ test('the health check says whether the database answers, and nothing else', asy
   const res = await realFetch(base + '/healthz');
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), { ok: true });
+});
+
+test('only our own proxy is believed about who is calling', async () => {
+  const { app } = await import('../src/server.js');
+  const trusts = app.get('trust proxy fn');
+  assert.ok(trusts('172.18.0.1', 0));
+  assert.ok(!trusts('8.8.8.8', 0));
+});
+
+test('an unset or published admin password is explained, not called wrong', async () => {
+  const run = (env) => new Promise((done) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', `
+      const { server } = await import('./src/server.js');
+      if (!server.listening) await new Promise((r) => server.once('listening', r));
+      const res = await fetch('http://127.0.0.1:' + server.address().port + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"password":"x"}' });
+      console.log('RESULT ' + res.status + ' ' + (await res.json()).error); process.exit();`],
+    { env: { ...process.env, DB_PATH: path.join(dir, 'other.db'), PORT: '0', ...env } });
+    let out = ''; child.stdout.on('data', (d) => { out += d; }); child.on('close', () => done(/RESULT (.*)/.exec(out)?.[1] || out));
+  });
+  assert.match(await run({ ADMIN_PASSWORD: '' }), /^503 .*ADMIN_PASSWORD/);
+});
+
+test('a downloaded file keeps its name', async () => {
+  answer = () => new Response('%PDF', { headers: { 'content-type': 'application/pdf' } });
+  const res = await get('/api/media?name=' + encodeURIComponent('রসিদ "1".pdf') + '&u=' + encodeURIComponent('https://scontent.fbcdn.net/file.pdf'));
+  assert.match(res.headers.get('content-disposition'), /^attachment; filename\*=UTF-8''%E0.*\.pdf$/);
 });

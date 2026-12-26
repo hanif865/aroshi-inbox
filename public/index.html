@@ -399,8 +399,9 @@
               <button id="copyWhBtn" type="button" class="ghost" style="margin-top:8px">📋 URL ও টোকেন কপি করুন</button>
             </div>
             <div class="ai-field" style="margin-top:10px">
-              <label>App Secret (ঐচ্ছিক — পেলোড সিগনেচার যাচাই করতে)</label>
-              <input id="ai-webhook-secret" type="password" placeholder="সেট করা নেই — দিলে নিরাপত্তা বাড়বে" />
+              <label for="ai-webhook-secret">App Secret</label>
+              <p id="whSecretWarn" class="warn-box hidden">⚠️ App Secret সেভ করা নেই। এখন বাইরের কেউ চাইলে নকল মেসেজ বা অর্ডার পাঠাতে পারে। Meta App → Settings → Basic থেকে App Secret কপি করে এখানে বসিয়ে সেভ করুন।</p>
+              <input id="ai-webhook-secret" type="password" autocomplete="off" placeholder="এখানে পেস্ট করুন" />
               <small class="ai-hint" id="ai-webhook-secret-hint"></small>
             </div>
             <div class="ref-box" style="margin-top:10px">

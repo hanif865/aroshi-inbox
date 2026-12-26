@@ -11,6 +11,7 @@ import {
   getMessage,
   getMessages,
   getOpenOrder,
+  getPageTexts,
   getRecoverableConversations,
   getShopSettings,
   pauseConversationAiUntil,
@@ -28,7 +29,7 @@ import { applyTaps, readTaps, summaryOptions } from './flow.js';
 import { hasButtons, noteForTeam, registerWaSenders, sendChoices, sendFile, sendForm, sendProductCards, sendSlides, sendText, showTyping } from './outbound.js';
 import { syncLeadToCrm } from './crm.js';
 import { generateAiText } from './llm.js';
-import { addressOnce, personaText, withoutAddress } from './persona.js';
+import { addressOnce, firstName, personaText, withoutAddress } from './persona.js';
 import { hasUnreadMedia, understandMedia } from './media.js';
 
 const pendingTimers = new Map(); // convId -> Timeout
@@ -239,8 +240,6 @@ export function guardViolation(reply, { priorPageReplies = [], hasPriorPageMsg =
   }
   return null;
 }
-
-const pageTexts = (history) => history.filter((m) => m.from_page).map((m) => m.text || '');
 
 function priorPageReplies(history, n = 2) {
   const out = [];
@@ -492,7 +491,7 @@ async function runAgent({ conv, check, lead, history, taps, repliedMeanwhile }) 
   }
   // Without a clear name there is no honorific at all; with one, only the first time.
   const known = plan.callAs || freshConv.call_as;
-  plan.text = known ? addressOnce(plan.text, pageTexts(history)) : withoutAddress(plan.text);
+  plan.text = known ? addressOnce(plan.text, getPageTexts(convId)) : withoutAddress(plan.text);
   return carryOut(freshConv, plan, shop, products);
 }
 
@@ -709,7 +708,7 @@ async function runAiReplyForConversation(convId) {
     // answers everything together.
     if (pendingTimers.has(convId) || rerun.has(convId)) { recordAiStatus(convId, 'waiting'); return; }
 
-    await sendText(freshConv, addressOnce(replyText, pageTexts(history)));
+    await sendText(freshConv, firstName(freshConv.customer_name) ? addressOnce(replyText, getPageTexts(convId)) : withoutAddress(replyText));
     answered.set(convId, read);
     errorTries.delete(convId);
     recordAiStatus(convId, priceUnsure ? 'price_unsure' : 'replied');

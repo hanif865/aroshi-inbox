@@ -22,7 +22,7 @@ globalThis.fetch = async (url, opt = {}) => {
   return new Response(JSON.stringify({ message_id: 'm' + ++n }));
 };
 const db = await import('../src/db.js');
-const { addressOnce, withoutAddress } = await import('../src/persona.js');
+const { addressOnce, firstName, withoutAddress } = await import('../src/persona.js');
 const { storeMessages } = await import('../src/poller.js');
 const { decideFollowup } = await import('../src/crm.js');
 const { nudgeText } = await import('../src/nudger.js');
@@ -87,4 +87,31 @@ test('a follow-up greets by name, or by nothing at all', () => {
   assert.equal(nudgeText('হ্যালো {g} 🙂 কিছু জানতে চান?', 'Rina Akter'), 'হ্যালো Rina 🙂 কিছু জানতে চান?');
   assert.equal(nudgeText('{g}, কিছু জানতে চান?', 'Unknown'), 'কিছু জানতে চান?');
   assert.equal(nudgeText('হ্যালো {g} 🙂 কিছু জানতে চান?', ''), 'হ্যালো 🙂 কিছু জানতে চান?');
+});
+
+test('names that start with মোঃ or মোছাঃ are called by the real name', () => {
+  for (const [full, name] of [['Md Rahim', 'Rahim'], ['Md. Rahim Uddin', 'Rahim'], ['মোঃ করিম', 'করিম'], ['মো: করিম', 'করিম'], ['মোছাঃ সালমা', 'সালমা'], ['Mst. Salma', 'Salma'], ['Mohammad Ali', 'Ali'], ['Rina Akter', 'Rina'], ['Md', '']]) {
+    assert.equal(firstName(full), name, full);
+  }
+});
+
+test('ভাই, English spellings and "আপু/ভাইয়া" are honorifics too', () => {
+  assert.equal(withoutAddress('জি ভাই, আছে'), 'জি, আছে');
+  assert.equal(withoutAddress('ji apu, ache'), 'ji, ache');
+  assert.equal(withoutAddress('ache bhaiya'), 'ache');
+  assert.equal(withoutAddress('আসসালামু আলাইকুম আপু/ভাইয়া, কেমন আছেন?'), 'আসসালামু আলাইকুম, কেমন আছেন?');
+  assert.equal(withoutAddress('আপনার ভাই পরতে পারবেন, apnar bhai er size?'), 'আপনার ভাই পরতে পারবেন, apnar bhai er size?');
+});
+
+test('the classic bot uses no honorific when the name is not known', async () => {
+  db.upsertConversation({ id: 'c', page_id: 'pg', customer_id: 'uc', customer_name: 'Unknown' });
+  db.upsertLead({ conversation_id: 'c', page_id: 'pg', customer_id: 'uc' });
+  assert.deepEqual(await says('c', 'দাম কত?', 'জি আপু, ১ পিস ৩৫০৳'), ['জি, ১ পিস ৩৫০৳']);
+});
+
+test('an honorific is not repeated later in a long chat', async () => {
+  await says('d', 'দাম কত?', 'জি আপু, ১ পিস ৩৫০৳');
+  for (let i = 0; i < 45; i++) db.insertMessageIfNew({ mid: 'old' + i, conversation_id: 'd', page_id: 'pg', from_page: i % 2, text: 'কথা ' + i, created_time: new Date(Date.now() + i).toISOString() });
+  await sleep(60);
+  assert.deepEqual(await says('d', 'লাল আছে?', 'লালটা আছে আপু'), ['লালটা আছে']);
 });

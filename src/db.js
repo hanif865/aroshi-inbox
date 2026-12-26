@@ -501,6 +501,10 @@ const _insMsg = db.prepare(`
 INSERT OR IGNORE INTO messages (mid, conversation_id, page_id, from_page, sender_type, text, attachments, payload, created_time)
 VALUES (@mid, @conversation_id, @page_id, @from_page, @sender_type, @text, @attachments, @payload, @created_time)
 `);
+// Everything the shop has written in a chat, however long it is.
+export const getPageTexts = (convId) => db.prepare(`SELECT text FROM messages WHERE conversation_id = ? AND from_page = 1 AND COALESCE(sender_type, '') <> 'system' AND text <> ''`)
+  .pluck().all(convId);
+
 export function insertMessageIfNew(m) {
   const info = _insMsg.run({
     mid: m.mid,

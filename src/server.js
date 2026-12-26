@@ -94,9 +94,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DB_PATH = process.env.DB_PATH || './data/inbox.db';
 const UPLOAD_DIR = path.join(path.dirname(path.resolve(DB_PATH)), 'uploads');
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-const app = express();
+export const app = express();
 app.disable('x-powered-by');
-app.set('trust proxy', 1); // one reverse proxy in front: its X-Forwarded-* say who is really calling
+// Only a proxy on this machine or its private network may say who is really calling, so a
+// stranger who reaches the port directly cannot pose as somebody else.
+app.set('trust proxy', 'loopback, linklocal, uniquelocal');
 app.use(securityHeaders);
 app.use(express.json({ limit: '1mb', verify: (req, _res, buf) => { req.rawBody = buf; } }));
 app.use(cookieParser());
@@ -108,6 +110,7 @@ const needAuth = (req, res, next) =>
 // ---- auth ----
 const wrongPasswords = limiter({ max: 10, windowMs: 15 * 60_000 });
 app.post('/api/login', (req, res) => {
+  if (!passwordIsSet) return res.status(503).json({ error: 'সার্ভারের .env ফাইলে নিজের একটা ADMIN_PASSWORD বসিয়ে অ্যাপটা রিস্টার্ট করুন। তার আগে কেউ লগইন করতে পারবে না।' });
   if (wrongPasswords.blocked(req.ip)) return res.status(429).json({ error: 'অনেকবার ভুল পাসওয়ার্ড দেওয়া হয়েছে। ১৫ মিনিট পরে আবার চেষ্টা করুন।' });
   if (checkPassword((req.body && req.body.password) || '')) {
     wrongPasswords.clear(req.ip);
@@ -968,7 +971,7 @@ app.get('/api/media', needAuth, async (req, res) => {
     const u = req.query.u;
     if (!u) return res.status(400).end();
     const { buffer, contentType } = await fetchMedia(u);
-    setFileHeaders(res, contentType);
+    setFileHeaders(res, contentType, req.query.name);
     res.setHeader('Cache-Control', 'private, max-age=86400');
     res.send(buffer);
   } catch (e) {

@@ -13,14 +13,15 @@ export const spokenName = (name) => String(name || '').split(/\s+[-–—|]\s+/)
 
 const nfc = (s) => String(s ?? '').normalize('NFC');
 // The word on its own: not "আপুর জন্য", and not "আপনার আপু", which is someone else.
-const WORD = nfc('(?<![\\p{L}\\p{M}])(?<!(?:আপনার|আমার|তোমার|উনার|তার|বড়|ছোট)\\s)(?:আপু|আপা|ভাইয়া|স্যার|ম্যাম|ম্যাডাম)(?![\\p{L}\\p{M}])');
-const has = (s) => new RegExp(WORD, 'u').test(nfc(s));
+const ONE = '(?:আপু|আপা|ভাইয়া|ভাই|স্যার|ম্যাম|ম্যাডাম|apu|bhaiya|bhaia|vaiya|bhai|vai|sir|madam|mam)';
+const WORD = nfc(`(?<![\\p{L}\\p{M}])(?<!(?:আপনার|আমার|তোমার|উনার|তার|বড়|ছোট|apnar|amar|tomar|unar|tar|boro|choto)\\s)${ONE}(?:\\s*/\\s*${ONE})*(?![\\p{L}\\p{M}])`);
+const has = (s) => new RegExp(WORD, 'iu').test(nfc(s));
 
 // Takes the honorifics after the first `keep` out, with the comma or space they leave behind.
 function strip(text, keep) {
   let seen = 0;
   return nfc(text)
-    .replace(new RegExp(`([ \\t]*[,،]?[ \\t]*)${WORD}([ \\t]*[,،]?)`, 'gu'), (all, before, after) => {
+    .replace(new RegExp(`([ \\t]*[,،]?[ \\t]*)${WORD}([ \\t]*[,،]?)`, 'giu'), (all, before, after) => {
       if (seen++ < keep) return all;
       if (/[,،]/.test(after)) return before ? ',' : '';
       return after ? ' ' : '';
@@ -33,8 +34,11 @@ export const withoutAddress = (text) => strip(text, 0);
 // `earlier`: what the shop already wrote in this chat.
 export const addressOnce = (text, earlier) => strip(text, earlier.some(has) ? 0 : 1);
 
+// What comes before the name itself: মোঃ, মোছাঃ, Md., Mst …
+const TITLE_RE = /^(md|mohd|mst|most|mohammad|muhammad|mohammed|mr|mrs|ms|dr|মো|মোছা|মোসা|মোছাম্মৎ|মোসাম্মৎ|মোহাম্মদ|মুহাম্মদ|ডা)[.:ঃ]*$/iu;
+
 // কাস্টমারকে ডাকার জন্য প্রথম নাম; নামের মতো না হলে '' ফেরত দেয়।
 export function firstName(full) {
-  const tok = String(full || '').trim().split(/\s+/)[0] || '';
+  const tok = String(full || '').trim().split(/\s+/).find((t) => !TITLE_RE.test(t)) || '';
   return tok.length < 2 || tok.length > 20 || tok === 'Unknown' || !/\p{L}/u.test(tok) || /\d/.test(tok) ? '' : tok;
 }

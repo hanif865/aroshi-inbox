@@ -74,9 +74,9 @@ export const typeOfName = (name) => SAFE_TYPES[String(name).split('.').pop().toL
 
 // Pictures, sound and video show in the page. Anything else (HTML, SVG, PDF …) came from
 // a stranger and could run scripts here, so it is only ever offered as a download.
-export function setFileHeaders(res, type) {
+export function setFileHeaders(res, type, name = '') {
   const plain = String(type || '').split(';')[0].trim().toLowerCase();
   const safe = SAFE.has(plain);
   res.setHeader('Content-Type', safe ? plain : 'application/octet-stream');
-  if (!safe) res.setHeader('Content-Disposition', 'attachment');
+  if (!safe) res.setHeader('Content-Disposition', 'attachment' + (name ? `; filename*=UTF-8''${encodeURIComponent(String(name).slice(0, 120)).replace(/['()*]/g, (c) => '%' + c.charCodeAt(0).toString(16))}` : ''));
 }

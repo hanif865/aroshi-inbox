@@ -923,8 +923,9 @@ function populateAiForm() {
   $('#whUrl').textContent = `${location.origin}/api/webhook/messenger`;
   $('#whToken').textContent = s.webhook_verify_token || '';
   $('#ai-webhook-secret').value = '';
-  $('#ai-webhook-secret').placeholder = s.has_webhook_secret ? 'সিক্রেট সেভ আছে — বদলাতে নতুন দিন' : 'সেট করা নেই — দিলে নিরাপত্তা বাড়বে';
-  $('#ai-webhook-secret-hint').textContent = s.has_webhook_secret ? `(বর্তমান: ${s.webhook_secret_hint})` : '(ঐচ্ছিক)';
+  $('#ai-webhook-secret').placeholder = s.has_webhook_secret ? 'সিক্রেট সেভ আছে — বদলাতে নতুন দিন' : 'এখানে পেস্ট করুন';
+  $('#whSecretWarn').classList.toggle('hidden', !!s.has_webhook_secret);
+  $('#ai-webhook-secret-hint').textContent = s.has_webhook_secret ? `(বর্তমান: ${s.webhook_secret_hint})` : '';
 }
 
 // ---------- webhook health ----------
@@ -2327,7 +2328,7 @@ function attachmentNode(att) {
     wrap.appendChild(v);
   } else {
     const link = el('a', 'att-file', '📎 ' + (att.name || 'ফাইল ডাউনলোড'));
-    link.href = proxied;
+    link.href = att.name && proxied.startsWith('/api/media') ? `${proxied}&name=${encodeURIComponent(att.name)}` : proxied;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
     wrap.appendChild(link);
