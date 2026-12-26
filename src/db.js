@@ -1204,9 +1204,10 @@ export function saveProduct(f = {}) {
     now: new Date().toISOString(),
   };
   const [sizes, colors, files] = [row.sizes, row.colors, row.files].map((x) => JSON.parse(x));
-  row.photo_colors = JSON.stringify(Object.fromEntries(Object.entries(f.photo_colors || {}).filter(([file, c]) => files.includes(file) && colors.includes(c))));
+  const before = (row.id && getProduct(row.id)) || {}; // whoever does not mention these leaves them as they are
+  row.photo_colors = JSON.stringify(Object.fromEntries(Object.entries(f.photo_colors || before.photo_colors || {}).filter(([file, c]) => files.includes(file) && colors.includes(c))));
   const pairs = new Set((sizes.length ? sizes : ['']).flatMap((s) => (colors.length ? colors : ['']).map((c) => stockKey(s, c))));
-  row.stock = JSON.stringify(Object.fromEntries(Object.entries(f.stock || {}).map(([k, v]) => [k.normalize('NFC'), toNumber(v)])
+  row.stock = JSON.stringify(Object.fromEntries(Object.entries(f.stock || before.stock || {}).map(([k, v]) => [k.normalize('NFC'), toNumber(v)])
     .filter(([k, n]) => pairs.has(k) && Number.isInteger(n) && n >= 0)));
   if (!row.name) throw new Error('প্রোডাক্টের নাম দিন');
   if (!Number.isInteger(row.price) || row.price <= 0) throw new Error('দাম ঠিক সংখ্যায় দিন');
@@ -1298,6 +1299,13 @@ export function getOpenOrder(convId) {
     .get(String(convId), since));
 }
 
+// The order a form link leads to: still open and recent, or already placed.
+export function getOrderByFormCode(code) {
+  const since = new Date(Date.now() - DRAFT_DAYS * 24 * 3600_000).toISOString();
+  return orderRow(db.prepare(`SELECT * FROM chat_orders WHERE form_code = ? AND status IN ('draft', 'confirmed') AND updated_at >= ?`)
+    .get(String(code || '-'), since));
+}
+
 export function getLastConfirmedOrder(convId) {
   return orderRow(db.prepare(`SELECT * FROM chat_orders WHERE conversation_id = ? AND status = 'confirmed' ORDER BY id DESC LIMIT 1`)
     .get(String(convId)));
@@ -1329,6 +1337,14 @@ export function closeOpenOrder(convId) {
     .run(new Date().toISOString(), String(convId)).changes > 0;
 }
 
+// Sizes and colours that are not counted stay that way.
+function takeStock(item) {
+  const p = getProduct(item.product_id);
+  const k = stockKey(item.size, item.color);
+  if (!p || p.stock[k] == null) return;
+  db.prepare(`UPDATE products SET stock = ? WHERE id = ?`).run(JSON.stringify({ ...p.stock, [k]: Math.max(0, p.stock[k] - item.qty) }), p.id);
+}
+
 // Confirms the draft and copies it onto the lead, where staff and the CRM sync read it.
 // Returns the confirmed order, or null if there was nothing left to confirm.
 export const confirmOpenOrder = db.transaction((convId, { delivery, total, lead_note }) => {
@@ -1337,6 +1353,7 @@ export const confirmOpenOrder = db.transaction((convId, { delivery, total, lead_
   const now = new Date().toISOString();
   db.prepare(`UPDATE chat_orders SET status = 'confirmed', delivery = ?, total = ?, confirmed_at = ?, updated_at = ? WHERE id = ?`)
     .run(delivery, total, now, now, cur.id);
+  for (const i of cur.items) takeStock(i);
   const one = cur.items.length === 1 ? cur.items[0] : { size: '', color: '' };
   db.prepare(`
     UPDATE leads SET customer_name = ?, phone = ?, address = ?, note = ?, status = 'new', qty = ?, size = ?, color = ?,

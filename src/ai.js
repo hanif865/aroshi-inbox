@@ -507,7 +507,7 @@ async function runTaps({ conv, lead, taps }) {
     conv, lead, shop, products, draft: getOpenOrder(conv.id), confirmed: getLastConfirmedOrder(conv.id),
   });
   if (effect === 'confirm' || effect === 'summary') {
-    return carryOut(conv, { text: '', cards: [], media: null, options: [], order, effect }, shop, products);
+    return carryOut(conv, { text: say.map((m) => m.text).join('\n'), cards: [], media: null, options: [], order, effect }, shop, products);
   }
   if (effect === 'cancel') closeOpenOrder(conv.id);
   const saved = order && saveOpenOrder(conv.id, order);
@@ -570,7 +570,8 @@ async function sendProductMedia(conv, { type, product }) {
   else if (product.video_url) await sendText(conv, '🎬 ' + product.video_url);
 }
 
-async function finishOrder(conv, order, shop, products) {
+// Takes the order. Everything up to the CRM push happens before the first wait.
+export async function finishOrder(conv, order, shop, products) {
   const { delivery, total } = orderTotals(order, shop);
   saveOpenOrder(conv.id, order);
   const done = confirmOpenOrder(conv.id, { delivery, total, lead_note: leadNote(order, shop) });

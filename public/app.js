@@ -2294,6 +2294,7 @@ function appendLinkifiedText(parent, text) {
 function attachmentNode(att) {
   if (att.type === 'product_cards') return productCardsNode(att);
   if (att.type === 'options') return optionsNode(att);
+  if (att.type === 'order_form') return orderFormNode(att);
   const wrap = el('div', 'msg-media');
   const mime = (att.mime_type || '').toLowerCase();
   const url =
@@ -2375,14 +2376,14 @@ function buildMessageRow(m, prevMsg, isNew) {
 
   const atts = Array.isArray(m.attachments) ? m.attachments : [];
   if (m.quoted) bubble.appendChild(quoteNode(m.quoted));
-  for (const att of atts) if (att.type !== 'options') bubble.appendChild(attachmentNode(att));
+  for (const att of atts) if (att.type !== 'options' && att.type !== 'order_form') bubble.appendChild(attachmentNode(att));
   for (const u of m.understood || []) bubble.appendChild(understoodNode(u));
   if (m.text) {
     const txt = el('span', 'msg-text');
     appendLinkifiedText(txt, m.text);
     bubble.appendChild(txt);
   }
-  for (const att of atts) if (att.type === 'options') bubble.appendChild(attachmentNode(att));
+  for (const att of atts) if (att.type === 'options' || att.type === 'order_form') bubble.appendChild(attachmentNode(att));
 
   const meta = el('div', 'msg-meta');
   meta.appendChild(el('span', null, fmtClock(m.created_time)));

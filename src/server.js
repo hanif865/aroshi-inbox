@@ -62,6 +62,7 @@ import {
 } from './db.js';
 import { orderNumber, orderTotals } from './catalog.js';
 import { isTap } from './flow.js';
+import { orderFormView, submitOrderForm } from './orderForm.js';
 import { PRODUCT_DIR, mimeOfFile } from './outbound.js';
 import { sendTextMessage, sendMediaMessage, fetchConversationMessages, fetchMedia, fetchSubscribedApps, fetchAllConversations, fetchAllConversationMessages } from './graph.js';
 import { syncLeadToCrm, maybeAutoSyncLead, handleSafeCommerceEvent } from './crm.js';
@@ -87,7 +88,7 @@ import {
 } from './whatsapp.js';
 import { getPages as bootstrapPages } from './config.js';
 import { makeToken, validToken, checkPassword, passwordIsSet, COOKIE_MAX_AGE } from './auth.js';
-import { limiter, sameSecret, securityHeaders, setFileHeaders, typeOfName } from './security.js';
+import { limiter, sameSecret, securityHeaders, setFileHeaders, typeOfName, framedByMessenger } from './security.js';
 import { registerSseClient, broadcast } from './events.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -322,6 +323,25 @@ app.get('/pub/products/:file', (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'public, max-age=604800');
   res.sendFile(path.join(PRODUCT_DIR, file), (e) => { if (e && !res.headersSent) res.status(404).end(); });
+});
+
+// The order form customers open from the chat (public: the code in the link is the key).
+const wrongCodes = limiter({ max: 30, windowMs: 15 * 60_000 });
+const formOnly = (req, res, next) => {
+  if (wrongCodes.blocked(req.ip)) return res.status(429).json({ error: 'একটু পরে আবার চেষ্টা করুন।' });
+  next();
+};
+app.get('/o/:code', framedByMessenger, (_req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'order.html')));
+app.get('/api/o/:code', framedByMessenger, formOnly, (req, res) => {
+  const view = orderFormView(req.params.code);
+  if (view) return res.json(view);
+  wrongCodes.hit(req.ip);
+  res.status(404).json({ error: 'লিংকটার মেয়াদ শেষ। চ্যাটে ফিরে আবার অর্ডার বাটনে চাপুন।' });
+});
+app.post('/api/o/:code', framedByMessenger, formOnly, (req, res) => {
+  const { status, body } = submitOrderForm(req.params.code, req.body || {});
+  if (status === 404) wrongCodes.hit(req.ip);
+  res.status(status).json(body);
 });
 
 // Practice chat: the user writes as the customer, the agent answers, nothing leaves the app.

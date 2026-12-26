@@ -1,0 +1,129 @@
+/* The order form is a cash memo: the one-ink printed slip every shop here fills in. */
+:root {
+  --cloth: #0f5f4d;      /* the counter the memo lies on, and the ink it is printed in */
+  --ink: #0f5f4d;
+  --write: #1c2b4a;      /* ball-pen blue: whatever the customer fills in */
+  --paper: #fcfdf7;
+  --rule: #a9c9bd;
+  --faint: #55776c;
+  --marigold: #ffb81c;
+  --stamp: #c01f45;
+  --hole: 7px;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { background: var(--cloth); -webkit-text-size-adjust: 100%; }
+body { margin: 0; color: var(--ink); font: 500 17px/1.5 'Anek Bangla', 'Noto Sans Bengali', 'Nirmala UI', sans-serif; }
+
+.memo {
+  position: relative; max-width: 460px; margin: 18px auto 0; padding: 20px 18px 0; background: var(--paper);
+  min-height: calc(100dvh - 18px);
+  /* torn off the pad: a row of half holes along the top */
+  -webkit-mask: radial-gradient(circle at 50% 0, transparent var(--hole), #000 calc(var(--hole) + .5px)) 0 0 / 22px 100% repeat-x;
+  mask: radial-gradient(circle at 50% 0, transparent var(--hole), #000 calc(var(--hole) + .5px)) 0 0 / 22px 100% repeat-x;
+}
+
+.head { text-align: center; padding: 10px 0 12px; border-bottom: 2px solid var(--ink); }
+.head h1, .done h1 { margin: 0; font: 400 34px/1.25 'Galada', 'Anek Bangla', sans-serif; overflow-wrap: anywhere; }
+.head-row { display: flex; justify-content: space-between; align-items: center; margin: 8px 0 0; font-size: 15px; }
+.kind { background: var(--ink); color: var(--paper); font-weight: 600; padding: 1px 12px; border-radius: 3px; }
+
+.notice { margin: 14px 0 0; padding: 10px 12px; border-left: 4px solid var(--stamp); background: #fdeef1; color: #8c1331; font-weight: 600; }
+
+/* ---- the lines of the bill ---- */
+.items { list-style: none; margin: 0; padding: 0; }
+.item { display: grid; grid-template-columns: 64px 1fr auto; gap: 4px 12px; padding: 14px 0; border-bottom: 1px solid var(--rule); }
+.item img, .item .nopic { grid-row: span 2; width: 64px; height: 80px; object-fit: cover; border-radius: 4px; background: #e6efe9; }
+.item h2 { margin: 0; font-size: 18px; font-weight: 600; line-height: 1.35; min-width: 0; overflow-wrap: anywhere; }
+.item .sum { font-weight: 700; font-size: 18px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.item .step { grid-column: 2 / -1; display: flex; align-items: center; gap: 2px; }
+.item .step button {
+  width: 44px; height: 44px; border: 1.5px solid var(--ink); border-radius: 50%; background: none; color: var(--ink);
+  font: 600 24px/1 'Anek Bangla', sans-serif; cursor: pointer; padding: 0;
+}
+.item .step button:disabled { opacity: .35; cursor: default; }
+.item .step output { min-width: 46px; text-align: center; font-size: 21px; font-weight: 700; color: var(--write); }
+.item .step .saving { margin-left: auto; font-size: 14px; color: var(--stamp); font-weight: 600; text-align: right; }
+
+.picks { grid-column: 1 / -1; margin: 6px 0 0; padding: 0; border: 0; min-width: 0; }
+.picks legend { padding: 0; font-size: 15px; color: var(--faint); }
+.picks .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.pick input, .zone input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.pick span {
+  display: flex; align-items: center; min-height: 44px; min-width: 48px; justify-content: center; padding: 4px 14px;
+  border: 1.5px solid var(--rule); border-radius: 4px; cursor: pointer; overflow-wrap: anywhere;
+}
+.pick input:checked + span { border-color: var(--write); color: var(--write); font-weight: 700; box-shadow: inset 0 0 0 1px var(--write); }
+.pick input:disabled + span { color: #8fa39b; text-decoration: line-through; cursor: default; }
+
+/* ---- the dotted lines to write on ---- */
+.line { display: grid; grid-template-columns: auto 1fr; column-gap: 10px; align-items: baseline; padding-top: 16px; }
+.line label { font-weight: 600; min-width: 62px; }
+.line input, .line textarea, .more input {
+  width: 100%; min-width: 0; padding: 6px 2px 5px; border: 0; border-bottom: 2px dotted var(--ink); border-radius: 0; background: none;
+  color: var(--write); font: 600 19px/1.5 'Anek Bangla', 'Noto Sans Bengali', sans-serif; resize: none;
+}
+.line textarea { display: block; overflow: hidden; field-sizing: content; min-height: 62px;
+  border-bottom: 0; line-height: 31px; padding: 0 2px;
+  background-image: radial-gradient(circle, var(--ink) 1px, transparent 1.2px); background-size: 5px 31px; background-position: 0 14px; }
+.line input:focus, .line textarea:focus, .more input:focus { outline: none; background-color: #eef4ff; }
+.line input:focus-visible, .line textarea:focus-visible, .more input:focus-visible { outline: 2px solid var(--write); outline-offset: 3px; border-radius: 2px; }
+.hint, .err { grid-column: 2; margin: 3px 0 0; font-size: 14.5px; color: var(--faint); }
+.err { color: var(--stamp); font-weight: 600; }
+.err:empty { display: none; }
+.bad input, .bad textarea { border-bottom-color: var(--stamp); }
+
+.zones { margin: 20px 0 0; padding: 0; border: 0; min-width: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+.zones legend { padding: 0 0 6px; font-weight: 600; }
+.zones .err { grid-column: 1 / -1; }
+.zone { position: relative; }
+.zone-box { display: block; height: 100%; padding: 10px 12px; border: 1.5px solid var(--rule); border-radius: 4px; cursor: pointer; }
+.zone-box b { display: block; font-weight: 600; }
+.zone-box small { font-size: 14.5px; color: var(--faint); }
+.zone input:checked + .zone-box { border-color: var(--write); box-shadow: inset 0 0 0 1px var(--write); color: var(--write); }
+.zone input:checked + .zone-box small { color: var(--write); }
+.bad .zone-box, .bad .pick span { border-color: var(--stamp); }
+.pick input:focus-visible + span, .zone input:focus-visible + .zone-box, button:focus-visible, summary:focus-visible { outline: 3px solid var(--marigold); outline-offset: 2px; }
+
+.more { margin-top: 16px; }
+.more summary { cursor: pointer; padding: 6px 0; color: var(--faint); }
+
+.sums { margin: 16px 0 14px; padding-top: 10px; border-top: 2px solid var(--ink); }
+.sums div { display: flex; justify-content: space-between; padding: 2px 0; }
+.sums dt, .sums dd { margin: 0; }
+.sums dd { font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* the total and the button stay in reach */
+.pay {
+  position: sticky; bottom: 0; display: flex; align-items: center; gap: 14px; margin: 0 -18px; background: var(--paper);
+  padding: 12px 18px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--rule);
+}
+.total { margin: 0; line-height: 1.2; min-width: 0; }
+.total span { margin-right: 6px; }
+.total output { font-size: 25px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.total small { display: block; font-size: 13.5px; color: var(--faint); }
+#send, .again {
+  flex: 1; min-height: 54px; border: 0; border-radius: 6px; background: var(--marigold); color: #2b1d00; cursor: pointer;
+  font: 700 19px/1.2 'Anek Bangla', 'Noto Sans Bengali', sans-serif; padding: 8px 14px;
+}
+#send:active, .again:active { background: #f0a500; }
+#send:disabled { background: #f3dfae; color: #6d5a2a; cursor: progress; }
+
+.state { padding: 90px 10px 20px; text-align: center; font-size: 19px; margin: 0; }
+#stateActions { display: flex; max-width: 260px; margin: 0 auto; }
+
+/* ---- done: the shop stamps the memo ---- */
+.done { padding: 30px 0 40px; text-align: center; outline: none; }
+.stamp {
+  display: inline-block; margin: 46px 0 40px; padding: 14px 26px 12px; border: 4px solid var(--stamp); border-radius: 10px; color: var(--stamp);
+  outline: 1.5px solid var(--stamp); outline-offset: -11px; transform: rotate(-7deg); animation: press .34s cubic-bezier(.2, .9, .3, 1.2);
+}
+.stamp b { display: block; font-size: 25px; font-weight: 700; line-height: 1.3; }
+.stamp span { font-size: 21px; font-weight: 600; }
+.done-text { margin: 0 auto; max-width: 32ch; }
+@keyframes press { from { transform: rotate(-2deg) scale(1.9); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .stamp { animation: none; } }
+
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.nojs { max-width: 460px; margin: 0 auto; padding: 20px; background: var(--paper); }
+@media (min-width: 520px) { .memo { margin: 34px auto; padding: 24px 30px 0; min-height: 0; } .pay { margin: 0 -30px; padding-left: 30px; padding-right: 30px; } }

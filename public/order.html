@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="theme-color" content="#0f5f4d" />
+  <title>অর্ডার</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anek+Bangla:wght@400;500;600;700&family=Galada&display=swap" />
+  <link rel="stylesheet" href="/order.css" />
+</head>
+<body>
+  <main class="memo" id="memo" aria-busy="true">
+    <p class="state" id="state" role="status">মেমোটা খুলছে…</p>
+    <div id="stateActions"></div>
+
+    <form id="form" novalidate hidden>
+      <header class="head">
+        <h1 id="shop"></h1>
+        <p class="head-row"><span class="kind">ক্যাশ মেমো</span><span>তারিখ: <span id="date"></span></span></p>
+      </header>
+
+      <p class="notice" id="notice" role="alert" hidden></p>
+
+      <ul class="items" id="items" aria-label="যা নিচ্ছেন"></ul>
+
+      <div class="line" data-field="name">
+        <label for="name">নাম</label>
+        <input id="name" name="name" type="text" autocomplete="name" maxlength="80" aria-describedby="name-err" />
+        <p class="err" id="name-err"></p>
+      </div>
+      <div class="line" data-field="phone">
+        <label for="phone">মোবাইল</label>
+        <input id="phone" name="phone" type="tel" inputmode="tel" autocomplete="tel-national" maxlength="20" aria-describedby="phone-err" />
+        <p class="err" id="phone-err"></p>
+      </div>
+      <div class="line" data-field="address">
+        <label for="address">ঠিকানা</label>
+        <textarea id="address" name="address" rows="2" autocomplete="street-address" maxlength="400" aria-describedby="address-hint address-err"></textarea>
+        <p class="hint" id="address-hint">বাসা, রোড, এলাকা, থানা, জেলা</p>
+        <p class="err" id="address-err"></p>
+      </div>
+      <fieldset class="zones" id="zones" data-field="zone" aria-describedby="zone-err">
+        <legend>ঠিকানাটা কোথায়?</legend>
+        <label class="zone"><input type="radio" name="zone" value="dhaka" /><span class="zone-box"><b>ঢাকার ভেতরে</b><small id="z-dhaka"></small></span></label>
+        <label class="zone"><input type="radio" name="zone" value="outside" /><span class="zone-box"><b>ঢাকার বাইরে</b><small id="z-outside"></small></span></label>
+        <p class="err" id="zone-err"></p>
+      </fieldset>
+      <details class="more" id="more">
+        <summary>কিছু বলে দিতে চান?</summary>
+        <label class="sr" for="note">অতিরিক্ত কথা</label>
+        <input id="note" name="note" type="text" maxlength="300" placeholder="যেমন: বিকেলের পর দিলে ভালো হয়" />
+      </details>
+
+      <dl class="sums">
+        <div><dt>পণ্যের দাম</dt><dd id="subtotal"></dd></div>
+        <div><dt>ডেলিভারি</dt><dd id="delivery"></dd></div>
+      </dl>
+
+      <div class="pay">
+        <p class="total"><span>মোট</span><output id="total"></output><small id="payment"></small></p>
+        <button type="submit" id="send">অর্ডার করুন</button>
+      </div>
+    </form>
+
+    <section class="done" id="done" tabindex="-1" hidden>
+      <h1 id="doneShop"></h1>
+      <p class="stamp"><b>অর্ডার নেওয়া হয়েছে</b><span id="number"></span></p>
+      <p class="done-text">পুরো বিলটা চ্যাটে পাঠিয়ে দিয়েছি। এই পাতাটা বন্ধ করে চ্যাটে ফিরে যেতে পারেন। কিছু বদলাতে হলে ওখানেই লিখবেন।</p>
+    </section>
+  </main>
+  <noscript><p class="nojs">এই ফর্মটা চালাতে JavaScript লাগে। চাইলে চ্যাটেই নাম, মোবাইল আর ঠিকানা লিখে দিন।</p></noscript>
+  <script src="/order.js" defer></script>
+</body>
+</html>

@@ -16,6 +16,14 @@ export function securityHeaders(_req, res, next) {
   next();
 }
 
+// Messenger shows the order form in a frame of its own on computers.
+export function framedByMessenger(_req, res, next) {
+  res.setHeader('Content-Security-Policy', [...CSP, 'frame-ancestors https://*.facebook.com https://*.messenger.com'].join('; '));
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+}
+
 // Compares two secrets without revealing through timing how much of them matched.
 export function sameSecret(a, b) {
   const digest = (v) => crypto.createHash('sha256').update(String(v ?? '')).digest();
