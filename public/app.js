@@ -241,9 +241,13 @@ function showLogin() {
   disconnectSSE();
   $('#app').classList.add('hidden');
   $('#login').classList.remove('hidden');
+  $('#pw').value = '';
 }
 
-async function showApp() {
+async function showApp(user) {
+  // Somebody else signed in on this screen: start clean, without the last person's chats.
+  if (state.me && state.me.id !== user.id) { location.reload(); return; }
+  showMe(user);
   $('#login').classList.add('hidden');
   $('#app').classList.remove('hidden');
   await Promise.all([loadPages(), loadQuickReplies(), loadAiSettings()]);
@@ -790,9 +794,9 @@ $('#loginForm').addEventListener('submit', async (e) => {
   const res = await fetch('/api/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password: $('#pw').value }),
+    body: JSON.stringify({ username: $('#un').value, password: $('#pw').value }),
   });
-  if (res.ok) { await showApp(); loadOrdersSilently(); }
+  if (res.ok) { await showApp((await res.json()).user); loadOrdersSilently(); }
   else { const d = await res.json().catch(() => ({})); $('#loginErr').textContent = d.error || 'লগইন ব্যর্থ'; }
 });
 
@@ -803,6 +807,7 @@ $('#logout').addEventListener('click', async () => {
 
 // ---------- tabs ----------
 function switchTab(tab) {
+  if (!isAdmin() && document.querySelector(`.tab[data-tab="${tab}"][data-admin]`)) tab = 'inbox';
   state.activeTab = tab;
   document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
   $('#tab-inbox').classList.toggle('hidden', tab !== 'inbox');
@@ -813,6 +818,9 @@ function switchTab(tab) {
   $('#tab-products').classList.toggle('hidden', tab !== 'products');
   $('#tab-comments').classList.toggle('hidden', tab !== 'comments');
   $('#tab-report').classList.toggle('hidden', tab !== 'report');
+  $('#tab-account').classList.toggle('hidden', tab !== 'account');
+  $('#meBtn').classList.toggle('active', tab === 'account');
+  if (tab === 'account') loadAccount();
   if (tab === 'report') loadReport();
   if (tab === 'orders') loadLeads();
   if (tab === 'pages') { loadWaAccounts(); loadTiktok().catch(() => {}); loadPagesAdmin(); }
@@ -2408,7 +2416,7 @@ function attachmentNode(att) {
 function isSameGroup(prev, curr) {
   if (!prev || !curr) return false;
   if (Boolean(prev.from_page) !== Boolean(curr.from_page)) return false;
-  if ((prev.sender_type || '') !== (curr.sender_type || '')) return false;
+  if ((prev.sender_type || '') !== (curr.sender_type || '') || (prev.staff || '') !== (curr.staff || '')) return false;
   if (dateKey(prev.created_time) !== dateKey(curr.created_time)) return false;
   const diffMs = Math.abs(new Date(curr.created_time) - new Date(prev.created_time));
   return diffMs < 3 * 60 * 1000; // within 3 minutes
@@ -2439,7 +2447,7 @@ function buildMessageRow(m, prevMsg, isNew) {
   const bubble = el('div', 'msg');
 
   if (m.from_page && !samePrev && TAG_LABEL[m.sender_type]) {
-    bubble.appendChild(el('div', 'msg-tag ' + m.sender_type, TAG_LABEL[m.sender_type]));
+    bubble.appendChild(el('div', 'msg-tag ' + m.sender_type, m.staff ? '👤 ' + m.staff : TAG_LABEL[m.sender_type]));
   }
 
   const atts = Array.isArray(m.attachments) ? m.attachments : [];
@@ -2940,7 +2948,7 @@ function leadRow(r) {
     const res = await fetch('/api/me');
     const d = await res.json();
     // TikTok's login comes back to the tab it was started from.
-    if (d.authed) showApp().then(() => { if (new URLSearchParams(location.search).get('tab') === 'pages') { history.replaceState(null, '', '/'); switchTab('pages'); } });
+    if (d.authed) showApp(d.user).then(() => { if (new URLSearchParams(location.search).get('tab') === 'pages') { history.replaceState(null, '', '/'); switchTab('pages'); } });
     else showLogin();
   } catch { showLogin(); }
 })();

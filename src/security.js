@@ -42,6 +42,7 @@ export function limiter({ max, windowMs, maxKeys = 10_000 }) {
       hits.set(key, times);
       if (hits.size > maxKeys) hits.delete(hits.keys().next().value);
     },
+    undo: (key) => live(key).length && hits.set(key, live(key).slice(0, -1)), // it was no failure after all
     clear: (key) => hits.delete(key),
   };
 }

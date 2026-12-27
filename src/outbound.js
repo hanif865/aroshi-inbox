@@ -39,6 +39,7 @@ function record(conv, result, { text = '', attachments = null, preview = text })
     page_id: conv.page_id,
     from_page: 1,
     sender_type: conv.sent_by || 'bot', // staff can send cards too
+    ...(conv.staff && { staff: conv.staff }),
     text,
     attachments,
     created_time: new Date().toISOString(),

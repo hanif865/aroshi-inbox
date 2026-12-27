@@ -27,7 +27,7 @@ const db = await import('../src/db.js');
 let base; let cookie;
 const get = (p, headers = {}) => realFetch(base + p, { headers: { cookie, ...headers }, redirect: 'manual' });
 const login = (password, ip = '10.0.0.1', extra = {}) => realFetch(base + '/api/login', {
-  method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip, ...extra }, body: JSON.stringify({ password }),
+  method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip, ...extra }, body: JSON.stringify({ username: 'admin', password }),
 });
 
 before(async () => {

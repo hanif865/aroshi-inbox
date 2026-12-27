@@ -51,7 +51,7 @@ const post = (p, body) => app(p, { method: 'POST', body: JSON.stringify(body) })
 before(async () => {
   if (!server.listening) await new Promise((r) => server.once('listening', r));
   base = 'http://127.0.0.1:' + server.address().port;
-  const res = await realFetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"password":"x"}' });
+  const res = await realFetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"username":"admin","password":"x"}' });
   cookie = res.headers.get('set-cookie').split(';')[0];
   db.saveAiSettings({ enabled: true, provider: 'openai', openai_api_key: 'k', reply_delay_new: 1 });
   abaya = db.saveProduct({ name: 'আবায়া', price: 1500, sizes: '52, 54' });

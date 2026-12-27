@@ -22,10 +22,18 @@
         </svg>
       </div>
       <h1>Aroshi ইনবক্স</h1>
-      <p>মেসেজ ও অর্ডার ড্যাশবোর্ডে ঢুকতে পাসওয়ার্ড দিন</p>
-      <input type="password" id="pw" placeholder="পাসওয়ার্ড" autocomplete="current-password" />
+      <p>আপনার নিজের অ্যাকাউন্ট দিয়ে ঢুকুন</p>
+      <div class="login-field">
+        <label for="un">ইউজারনেম</label>
+        <input type="text" id="un" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required />
+      </div>
+      <div class="login-field">
+        <label for="pw">পাসওয়ার্ড</label>
+        <input type="password" id="pw" name="password" autocomplete="current-password" required />
+      </div>
       <button type="submit">লগইন করুন</button>
-      <div id="loginErr" class="err"></div>
+      <div id="loginErr" class="err" role="alert"></div>
+      <p class="login-help">পাসওয়ার্ড ভুলে গেলে অ্যাডমিনকে বলুন, তিনি নতুন একটা দিয়ে দেবেন।</p>
     </form>
   </div>
 
@@ -64,32 +72,32 @@
           <span class="tl">কমেন্ট</span>
           <span id="commentBadge" class="tab-badge hidden">0</span>
         </button>
-        <button data-tab="products" class="tab">
+        <button data-tab="products" class="tab" data-admin>
           <svg class="ti-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/>
           </svg>
           <span class="tl">প্রোডাক্ট</span>
         </button>
-        <button data-tab="pages" class="tab">
+        <button data-tab="pages" class="tab" data-admin>
           <svg class="ti-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="3"/>
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
           </svg>
           <span class="tl">চ্যানেল</span>
         </button>
-        <button data-tab="ai" class="tab">
+        <button data-tab="ai" class="tab" data-admin>
           <svg class="ti-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <rect x="3" y="11" width="18" height="10" rx="2"/><circle cx="12" cy="5" r="2"/><path d="M12 7v4"/><line x1="8" y1="16" x2="8" y2="16"/><line x1="16" y1="16" x2="16" y2="16"/>
           </svg>
           <span class="tl">AI বট</span>
         </button>
-        <button data-tab="crm" class="tab">
+        <button data-tab="crm" class="tab" data-admin>
           <svg class="ti-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M3 3v18h18"/><rect x="7" y="12" width="3" height="6"/><rect x="12" y="8" width="3" height="10"/><rect x="17" y="5" width="3" height="13"/>
           </svg>
           <span class="tl">CRM</span>
         </button>
-        <button data-tab="report" class="tab">
+        <button data-tab="report" class="tab" data-admin>
           <svg class="ti-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="m3 16 6-6 4 4 8-8"/><path d="M15 6h6v6"/>
           </svg>
@@ -98,7 +106,7 @@
       </nav>
 
       <div class="topbar-right">
-        <button id="aiMasterToggle" class="ai-master-btn hidden" type="button" title="সকল চ্যানেলের AI অটো-রিপ্লাই চালু বা বন্ধ করুন">🤖 AI বন্ধ</button>
+        <button id="aiMasterToggle" class="ai-master-btn hidden" type="button" data-admin title="সকল চ্যানেলের AI অটো-রিপ্লাই চালু বা বন্ধ করুন">🤖 AI বন্ধ</button>
         <span id="liveIndicator" class="live-pill hidden" title="রিয়েল-টাইম কানেকশন"><span class="live-dot"></span><span class="live-txt">লাইভ</span></span>
         <select id="pageFilter" class="page-filter" title="পেজ বেছে নিন"></select>
         <button id="soundToggle" class="icon-btn" title="নতুন মেসেজ সাউন্ড চালু/বন্ধ" aria-label="সাউন্ড টগল"></button>
@@ -106,7 +114,7 @@
           <svg class="ic-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2v2.4M12 19.6V22M4.9 4.9l1.7 1.7M17.4 17.4l1.7 1.7M2 12h2.4M19.6 12H22M4.9 19.1l1.7-1.7M17.4 6.6l1.7-1.7"/></svg>
           <svg class="ic-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.5 6.5 0 0 0 9.8 9.8z"/></svg>
         </button>
-        <button id="logout" class="ghost">লগআউট</button>
+        <button id="meBtn" class="me-btn" type="button"></button>
       </div>
     </header>
 
@@ -166,8 +174,8 @@
           <option value="cancelled">বাতিল</option>
         </select>
         <button id="refreshLeads" class="ghost">↻ রিফ্রেশ</button>
-        <a id="exportCsv" class="ghost" href="/api/leads.csv">⬇ CSV ডাউনলোড</a>
-        <a id="exportConvos" class="ghost" href="/api/export/conversations.json" title="পেজের সব কথোপকথন শুরু থেকে শেষ পর্যন্ত এক JSON ফাইলে (কয়েক মিনিট লাগতে পারে)">⬇ সব কথোপকথন (JSON)</a>
+        <a id="exportCsv" class="ghost" data-admin href="/api/leads.csv">⬇ CSV ডাউনলোড</a>
+        <a id="exportConvos" class="ghost" data-admin href="/api/export/conversations.json" title="পেজের সব কথোপকথন শুরু থেকে শেষ পর্যন্ত এক JSON ফাইলে (কয়েক মিনিট লাগতে পারে)">⬇ সব কথোপকথন (JSON)</a>
         <span id="leadCount" class="muted"></span>
       </div>
       <div class="orders-wrap">
@@ -179,6 +187,40 @@
           </thead>
           <tbody id="leadRows"></tbody>
         </table>
+      </div>
+    </section>
+
+    <!-- One's own account, and the team -->
+    <section id="tab-account" class="tabpane hidden">
+      <div class="channels-page">
+        <div class="channel-section">
+          <div class="me-head">
+            <div id="meCard" class="me-card"></div>
+            <button id="logout" class="ghost" type="button">লগআউট</button>
+          </div>
+          <details class="pr-stock">
+            <summary>আমার পাসওয়ার্ড বদলান</summary>
+            <form id="ownPassword" class="ai-form own-password">
+              <div class="ai-field"><label for="pw-now">এখনকার পাসওয়ার্ড</label><input id="pw-now" type="password" autocomplete="current-password" required /></div>
+              <div class="ai-field"><label for="pw-next">নতুন পাসওয়ার্ড (অন্তত ৮ অক্ষর)</label><input id="pw-next" type="password" autocomplete="new-password" minlength="8" maxlength="200" required /></div>
+              <div class="ai-field"><label for="pw-again">নতুনটা আরেকবার</label><input id="pw-again" type="password" autocomplete="new-password" required /></div>
+              <div class="ai-form-actions"><button type="submit" class="btn-primary">পাসওয়ার্ড বদলান</button></div>
+              <div id="ownPasswordMsg" class="err" role="status"></div>
+            </form>
+          </details>
+        </div>
+        <div class="channel-section" data-admin>
+          <div class="channel-section-head">
+            <div>
+              <h2>টিম</h2>
+              <p class="muted">প্রত্যেক স্টাফের আলাদা ইউজারনেম ও পাসওয়ার্ড। কে কোন উত্তর দিল তা চ্যাটে নামসহ দেখা যাবে।</p>
+            </div>
+            <button id="staffAdd" type="button" class="btn-primary">+ স্টাফ যোগ করুন</button>
+          </div>
+          <div id="staffNew"></div>
+          <div id="staffMsg" class="ok-msg" role="status"></div>
+          <div id="staffList" class="staff-list"></div>
+        </div>
       </div>
     </section>
 
@@ -486,9 +528,9 @@
               <p class="muted">পোস্টের পণ্য বুঝে কমেন্টে উত্তর দেয়, আর ইনবক্সে সেই পণ্যের কার্ড পাঠায়।</p>
             </div>
           </div>
-          <div class="mode-row" id="commentModes" role="radiogroup" aria-label="কমেন্টের মোড"></div>
+          <div data-admin class="mode-row" id="commentModes" role="radiogroup" aria-label="কমেন্টের মোড"></div>
           <div id="commentModeErr" class="err" role="alert"></div>
-          <details class="comment-try">
+          <details class="comment-try" data-admin>
             <summary>🧪 আগে পরীক্ষা করে দেখুন (ফেসবুকে কিছু যাবে না)</summary>
             <form id="commentTryForm" class="ai-form">
               <div class="ai-field"><label for="commentTryPost">পোস্টের লেখা</label><textarea id="commentTryPost" rows="2" maxlength="2000"></textarea></div>
@@ -752,6 +794,7 @@
   <script src="comments.js"></script>
   <script src="desk.js"></script>
   <script src="report.js"></script>
+  <script src="account.js"></script>
   <script src="app.js"></script>
   <script src="theme-toggle.js"></script>
 </body>

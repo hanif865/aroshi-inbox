@@ -28,7 +28,7 @@ let base; let cookie; let belt;
 before(async () => {
   if (!server.listening) await new Promise((r) => server.once('listening', r));
   base = 'http://127.0.0.1:' + server.address().port;
-  const res = await realFetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"password":"x"}' });
+  const res = await realFetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"username":"admin","password":"x"}' });
   cookie = res.headers.get('set-cookie').split(';')[0];
   db.savePage({ id: 'p1', name: 'Shop', token: 't', active: true });
   belt = db.saveProduct({ name: 'বেল্ট', price: 350 });

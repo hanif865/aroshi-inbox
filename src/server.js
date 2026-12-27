@@ -104,9 +104,10 @@ import {
   startWhatsApp,
 } from './whatsapp.js';
 import { getPages as bootstrapPages } from './config.js';
-import { makeToken, validToken, checkPassword, passwordIsSet, COOKIE_MAX_AGE } from './auth.js';
+import { COOKIE_MAX_AGE } from './auth.js';
+import { canSignIn, changePassword, createAccount, editAccount, knowsPassword, listStaff, makeToken, publicUser, signIn, userOfToken } from './accounts.js';
 import { limiter, sameSecret, securityHeaders, setFileHeaders, typeOfName, framedByMessenger } from './security.js';
-import { registerSseClient, broadcast } from './events.js';
+import { registerSseClient, broadcast, dropClients } from './events.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DB_PATH = process.env.DB_PATH || './data/inbox.db';
@@ -122,25 +123,70 @@ app.use(countRequests);
 app.use(express.json({ limit: '1mb', verify: (req, _res, buf) => { req.rawBody = buf; } }));
 app.use(cookieParser());
 
-const authed = (req) => validToken(req.cookies && req.cookies.sess);
-const needAuth = (req, res, next) =>
-  authed(req) ? next() : res.status(401).json({ error: 'unauthorized' });
+const needAuth = (req, res, next) => {
+  req.user = userOfToken(req.cookies && req.cookies.sess);
+  return req.user ? next() : res.status(401).json({ error: 'unauthorized' });
+};
+// Settings, keys, reports, downloads and accounts. Staff get everything marked needAuth.
+const needAdmin = [needAuth, (req, res, next) =>
+  (req.user.role === 'admin' ? next() : res.status(403).json({ error: 'এটা শুধু অ্যাডমিন করতে পারবেন' }))];
 
-// ---- auth ----
-const wrongPasswords = limiter({ max: 10, windowMs: 15 * 60_000 });
-app.post('/api/login', (req, res) => {
-  if (!passwordIsSet) return res.status(503).json({ error: 'সার্ভারের .env ফাইলে নিজের একটা ADMIN_PASSWORD বসিয়ে অ্যাপটা রিস্টার্ট করুন। তার আগে কেউ লগইন করতে পারবে না।' });
-  if (wrongPasswords.blocked(req.ip)) return res.status(429).json({ error: 'অনেকবার ভুল পাসওয়ার্ড দেওয়া হয়েছে। ১৫ মিনিট পরে আবার চেষ্টা করুন।' });
-  if (checkPassword((req.body && req.body.password) || '')) {
-    wrongPasswords.clear(req.ip);
-    res.cookie('sess', makeToken(), { httpOnly: true, sameSite: 'lax', secure: req.secure, maxAge: COOKIE_MAX_AGE });
-    return res.json({ ok: true });
-  }
-  wrongPasswords.hit(req.ip);
-  return res.status(401).json({ error: 'ভুল পাসওয়ার্ড' });
+// ---- signing in ----
+// Per name and address, so signing in to one account does not reset the count for another.
+const wrongForName = limiter({ max: 10, windowMs: 15 * 60_000 });
+const wrongForAddress = limiter({ max: 40, windowMs: 15 * 60_000 });
+const TOO_MANY = 'অনেকবার ভুল পাসওয়ার্ড দেওয়া হয়েছে। ১৫ মিনিট পরে আবার চেষ্টা করুন।';
+const startSession = (req, res, user) => res.cookie('sess', makeToken(user), { httpOnly: true, sameSite: 'lax', secure: req.secure, maxAge: COOKIE_MAX_AGE });
+const answerError = (res, e) => res.status(e.status || 400).json({ error: e.message });
+
+app.post('/api/login', async (req, res) => {
+  if (!canSignIn()) return res.status(503).json({ error: 'সার্ভারের .env ফাইলে নিজের একটা ADMIN_PASSWORD বসিয়ে অ্যাপটা রিস্টার্ট করুন। তার আগে কেউ লগইন করতে পারবে না।' });
+  const { username, password } = req.body || {};
+  const key = req.ip + ' ' + String(username ?? '').trim().toLowerCase().slice(0, 40);
+  if (wrongForName.blocked(key) || wrongForAddress.blocked(req.ip)) return res.status(429).json({ error: TOO_MANY });
+  // Counted before the check, which takes a moment: many at once must not slip through.
+  wrongForName.hit(key);
+  wrongForAddress.hit(req.ip);
+  try {
+    const user = await signIn(username, password);
+    if (!user) return res.status(401).json({ error: 'ইউজারনেম বা পাসওয়ার্ড ভুল' });
+    wrongForName.clear(key);
+    wrongForAddress.undo(req.ip);
+    startSession(req, res, user);
+    res.json({ ok: true, user: publicUser(user) });
+  } catch (e) { answerError(res, e); }
 });
 app.post('/api/logout', (req, res) => { res.clearCookie('sess'); res.json({ ok: true }); });
-app.get('/api/me', (req, res) => res.json({ authed: authed(req) }));
+app.get('/api/me', (req, res) => {
+  const user = userOfToken(req.cookies && req.cookies.sess);
+  res.json(user ? { authed: true, user: publicUser(user) } : { authed: false });
+});
+app.post('/api/me/password', needAuth, async (req, res) => {
+  const key = 'own ' + req.user.id;
+  if (wrongForName.blocked(key)) return res.status(429).json({ error: TOO_MANY });
+  wrongForName.hit(key);
+  try {
+    if (!await knowsPassword(req.user, req.body && req.body.current)) return res.status(400).json({ error: 'এখনকার পাসওয়ার্ডটা ভুল' });
+    wrongForName.clear(key);
+    const user = await changePassword(req.user.id, req.body.next);
+    startSession(req, res, user);
+    dropClients(user.id);
+    res.json({ ok: true });
+  } catch (e) { answerError(res, e); }
+});
+
+// ---- staff accounts ----
+app.get('/api/staff', needAdmin, (req, res) => res.json({ staff: listStaff() }));
+app.post('/api/staff', needAdmin, async (req, res) => {
+  try { res.json({ ok: true, user: await createAccount(req.body || {}) }); } catch (e) { answerError(res, e); }
+});
+app.patch('/api/staff/:id', needAdmin, async (req, res) => {
+  try {
+    const { user, ended } = await editAccount(req.params.id, req.body || {}, req.user);
+    if (ended) dropClients(user.id);
+    res.json({ ok: true, user });
+  } catch (e) { answerError(res, e); }
+});
 
 // ---- pages & channels (managed from the UI) ----
 // dropdown filter — active Messenger pages + active WhatsApp accounts
@@ -151,9 +197,9 @@ app.get('/api/pages', needAuth, (req, res) => {
   res.json([...fb, ...wa, ...tt]);
 });
 // management list — all Messenger pages, token masked
-app.get('/api/pages/all', needAuth, (req, res) => res.json(listPagesPublic(false)));
+app.get('/api/pages/all', needAdmin, (req, res) => res.json(listPagesPublic(false)));
 // add or update a page (token optional on update — leave blank to keep the existing one)
-app.post('/api/pages', needAuth, (req, res) => {
+app.post('/api/pages', needAdmin, (req, res) => {
   try {
     const { id, name, token, active } = req.body || {};
     if (!id || !String(id).trim()) return res.status(400).json({ error: 'পেজ আইডি দরকার' });
@@ -167,17 +213,17 @@ app.post('/api/pages', needAuth, (req, res) => {
     res.status(400).json({ error: e.message });
   }
 });
-app.delete('/api/pages/:id', needAuth, (req, res) => {
+app.delete('/api/pages/:id', needAdmin, (req, res) => {
   deletePage(req.params.id);
   res.json({ ok: true });
 });
 
 // ---- WhatsApp accounts (Baileys) ----
-app.get('/api/whatsapp', needAuth, (req, res) => {
+app.get('/api/whatsapp', needAdmin, (req, res) => {
   res.json(listWaAccountsWithStatus());
 });
 
-app.post('/api/whatsapp', needAuth, async (req, res) => {
+app.post('/api/whatsapp', needAdmin, async (req, res) => {
   try {
     const { id, name, active } = req.body || {};
     if (!id && !(name && String(name).trim())) {
@@ -195,7 +241,7 @@ app.post('/api/whatsapp', needAuth, async (req, res) => {
   }
 });
 
-app.post('/api/whatsapp/:id/connect', needAuth, async (req, res) => {
+app.post('/api/whatsapp/:id/connect', needAdmin, async (req, res) => {
   try {
     const acc = getWaAccount(req.params.id);
     if (!acc) return res.status(404).json({ error: 'WhatsApp অ্যাকাউন্ট পাওয়া যায়নি' });
@@ -207,7 +253,7 @@ app.post('/api/whatsapp/:id/connect', needAuth, async (req, res) => {
   }
 });
 
-app.post('/api/whatsapp/:id/disconnect', needAuth, async (req, res) => {
+app.post('/api/whatsapp/:id/disconnect', needAdmin, async (req, res) => {
   try {
     const logout = !!(req.body && req.body.logout);
     await disconnectWaAccount(req.params.id, { logout });
@@ -217,7 +263,7 @@ app.post('/api/whatsapp/:id/disconnect', needAuth, async (req, res) => {
   }
 });
 
-app.delete('/api/whatsapp/:id', needAuth, async (req, res) => {
+app.delete('/api/whatsapp/:id', needAdmin, async (req, res) => {
   try {
     await removeWaAccount(req.params.id);
     deleteWaAccount(req.params.id);
@@ -252,13 +298,20 @@ app.delete('/api/quick-replies/:id', needAuth, (req, res) => {
 
 // ---- AI auto-reply settings & controls ----
 app.get('/api/ai/settings', needAuth, (req, res) => {
+  // Staff need to know whether the bot answers, not its keys and instructions.
+  if (req.user.role !== 'admin') {
+    return res.json({
+      settings: { enabled: getAiSettingsPublic().enabled },
+      channels: listChannelAiConfigs().map(({ channel_id, enabled }) => ({ channel_id, enabled })),
+    });
+  }
   res.json({
     settings: getAiSettingsPublic(),
     channels: listChannelAiConfigs(),
   });
 });
 
-app.post('/api/ai/settings', needAuth, (req, res) => {
+app.post('/api/ai/settings', needAdmin, (req, res) => {
   try {
     const saved = saveAiSettings(req.body || {});
     if (!saved.enabled) cancelAllPendingAi();
@@ -269,7 +322,7 @@ app.post('/api/ai/settings', needAuth, (req, res) => {
   }
 });
 
-app.post('/api/ai/channel', needAuth, (req, res) => {
+app.post('/api/ai/channel', needAdmin, (req, res) => {
   try {
     const cfg = saveChannelAiConfig(req.body || {});
     broadcast('ai_state', { channel_id: cfg.channel_id, enabled: !!cfg.enabled });
@@ -279,7 +332,7 @@ app.post('/api/ai/channel', needAuth, (req, res) => {
   }
 });
 
-app.post('/api/ai/test', needAuth, async (req, res) => {
+app.post('/api/ai/test', needAdmin, async (req, res) => {
   try {
     const out = await testAiReply(req.body || {});
     res.json({ ok: true, ...out });
@@ -294,7 +347,7 @@ const shopView = () => ({ ...getShopSettings(), missing: agentMissing() });
 app.get('/api/shop', needAuth, (req, res) => {
   res.json({ shop: shopView(), products: listProducts() });
 });
-app.post('/api/shop', needAuth, (req, res) => {
+app.post('/api/shop', needAdmin, (req, res) => {
   try {
     saveShopSettings(req.body || {});
     res.json({ ok: true, shop: shopView() });
@@ -302,14 +355,14 @@ app.post('/api/shop', needAuth, (req, res) => {
     res.status(400).json({ error: e.message });
   }
 });
-app.post('/api/products', needAuth, (req, res) => {
+app.post('/api/products', needAdmin, (req, res) => {
   try {
     res.json({ ok: true, product: saveProduct(req.body || {}) });
   } catch (e) {
     res.status(400).json({ error: e.message });
   }
 });
-app.delete('/api/products/:id', needAuth, (req, res) => {
+app.delete('/api/products/:id', needAdmin, (req, res) => {
   deleteProduct(req.params.id);
   // Never leave the agent on with nothing to sell.
   if (getShopSettings().agent_mode !== 'off' && agentMissing().length) saveShopSettings({ agent_mode: 'off' });
@@ -326,7 +379,7 @@ function productFileType(buf) {
   if (head.slice(4, 8) === 'ftyp') return 'mp4';
   return null;
 }
-app.post('/api/products/files', needAuth, express.raw({ type: '*/*', limit: '20mb' }), (req, res) => {
+app.post('/api/products/files', needAdmin, express.raw({ type: '*/*', limit: '20mb' }), (req, res) => {
   const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
   const ext = productFileType(buf);
   if (!ext) return res.status(400).json({ error: 'শুধু ছবি (JPG, PNG, WEBP, GIF) বা MP4 ভিডিও দেওয়া যাবে' });
@@ -364,7 +417,7 @@ app.post('/api/o/:code', framedByMessenger, formOnly, (req, res) => {
 });
 
 // Practice chat: the user writes as the customer, the agent answers, nothing leaves the app.
-app.post('/api/practice', needAuth, (req, res) => {
+app.post('/api/practice', needAdmin, (req, res) => {
   cancelPendingAi(PRACTICE_ID);
   if ((req.body && req.body.reset) || !getConversation(PRACTICE_ID)) resetPracticeChat();
   res.json({ ok: true, conversation_id: PRACTICE_ID });
@@ -384,7 +437,7 @@ app.get('/api/conversations/:id/order', needAuth, (req, res) => {
 app.get('/api/comments', needAuth, (req, res) => {
   res.json({ mode: getShopSettings().comment_mode, comments: listComments() });
 });
-app.post('/api/comments/try', needAuth, async (req, res) => {
+app.post('/api/comments/try', needAdmin, async (req, res) => {
   try {
     const b = req.body || {};
     const text = String(b.text || '').trim();
@@ -414,10 +467,10 @@ app.post('/api/posts/:id/products', needAuth, (req, res) => {
 });
 
 // ---- CRM (SafeCommerce order API) settings ----
-app.get('/api/crm/settings', needAuth, (req, res) => {
+app.get('/api/crm/settings', needAdmin, (req, res) => {
   res.json(getCrmSettingsPublic());
 });
-app.post('/api/crm/settings', needAuth, (req, res) => {
+app.post('/api/crm/settings', needAdmin, (req, res) => {
   try {
     const saved = saveCrmSettings(req.body || {});
     res.json({ ok: true, settings: saved });
@@ -427,10 +480,10 @@ app.post('/api/crm/settings', needAuth, (req, res) => {
 });
 
 // ---- Re-engage nudge settings ----
-app.get('/api/nudge/settings', needAuth, (req, res) => {
+app.get('/api/nudge/settings', needAdmin, (req, res) => {
   res.json(getNudgeSettingsPublic());
 });
-app.post('/api/nudge/settings', needAuth, (req, res) => {
+app.post('/api/nudge/settings', needAdmin, (req, res) => {
   try {
     const saved = saveNudgeSettings(req.body || {});
     res.json({ ok: true, settings: saved });
@@ -612,7 +665,7 @@ function noteWebhookError(message) {
   webhookStats.last_error_at = new Date().toISOString();
 }
 
-app.get('/api/webhook/status', needAuth, async (req, res) => {
+app.get('/api/webhook/status', needAdmin, async (req, res) => {
   const out = { ...webhookStats, has_app_secret: !!getWebhookConfig().appSecret, poller: getPollStatus() };
   if (req.query.check) {
     const wanted = ['messages', 'messaging_postbacks', 'message_echoes', 'messaging_referrals', ...(getShopSettings().comment_mode !== 'off' ? ['feed'] : [])];
@@ -656,16 +709,16 @@ async function processMessengerWebhook(body) {
 const publicBase = (req) => getShopSettings().public_url || `${req.protocol}://${req.get('host')}`;
 const tiktokLogins = new Map(); // state -> time; each login attempt is good once, for ten minutes
 
-app.get('/api/tiktok', needAuth, (req, res) => {
+app.get('/api/tiktok', needAdmin, (req, res) => {
   const { app_id, app_secret } = getTiktokApp();
   const base = publicBase(req);
   res.json({ app_id, has_secret: !!app_secret, accounts: listTiktokAccounts(), redirect_url: base + '/api/tiktok/callback', webhook_url: base + '/api/webhook/tiktok' });
 });
-app.post('/api/tiktok/app', needAuth, (req, res) => {
+app.post('/api/tiktok/app', needAdmin, (req, res) => {
   saveTiktokApp(req.body || {});
   res.json({ ok: true, has_secret: !!getTiktokApp().app_secret });
 });
-app.get('/api/tiktok/connect', needAuth, (req, res) => {
+app.get('/api/tiktok/connect', needAdmin, (req, res) => {
   const { app_id, app_secret } = getTiktokApp();
   if (!app_id || !app_secret) return res.status(400).send('আগে TikTok App ID আর Secret সেভ করুন।');
   for (const [s, at] of tiktokLogins) if (Date.now() - at > 10 * 60_000) tiktokLogins.delete(s);
@@ -673,7 +726,7 @@ app.get('/api/tiktok/connect', needAuth, (req, res) => {
   tiktokLogins.set(state, Date.now());
   res.redirect(authorizeUrl(publicBase(req) + '/api/tiktok/callback', state));
 });
-app.get('/api/tiktok/callback', needAuth, async (req, res) => {
+app.get('/api/tiktok/callback', needAdmin, async (req, res) => {
   const at = tiktokLogins.get(String(req.query.state || ''));
   tiktokLogins.delete(String(req.query.state || ''));
   const code = String(req.query.code || req.query.auth_code || '');
@@ -686,7 +739,7 @@ app.get('/api/tiktok/callback', needAuth, async (req, res) => {
     res.status(502).type('text/plain').send(`TikTok যুক্ত করা যায়নি: ${e.message}`);
   }
 });
-app.delete('/api/tiktok/:id', needAuth, (req, res) => { deleteTiktokAccount(req.params.id); res.json({ ok: true }); });
+app.delete('/api/tiktok/:id', needAdmin, (req, res) => { deleteTiktokAccount(req.params.id); res.json({ ok: true }); });
 
 app.post('/api/webhook/tiktok', (req, res) => {
   if (!validTiktokSignature(req.headers['tiktok-signature'], req.rawBody)) return res.status(403).json({ error: 'bad signature' });
@@ -725,12 +778,12 @@ app.get('/api/conversations', needAuth, (req, res) => {
   res.json(getConversationsList(req.query.page));
 });
 
-app.get('/api/report', needAuth, (req, res) => res.json(buildReport(req.query.days)));
+app.get('/api/report', needAdmin, (req, res) => res.json(buildReport(req.query.days)));
 
-app.post('/api/answers', needAuth, (req, res) => {
+app.post('/api/answers', needAdmin, (req, res) => {
   try { res.json({ ok: true, id: saveAnswer(req.body || {}) }); } catch (e) { res.status(400).json({ error: e.message }); }
 });
-app.delete('/api/answers/:id', needAuth, (req, res) => { deleteAnswer(req.params.id); res.json({ ok: true }); });
+app.delete('/api/answers/:id', needAdmin, (req, res) => { deleteAnswer(req.params.id); res.json({ ok: true }); });
 
 app.get('/api/search', needAuth, (req, res) => res.json(searchConversations(req.query.q)));
 
@@ -761,7 +814,7 @@ app.post('/api/conversations/:id/send-products', needAuth, async (req, res) => {
   if (!products.length) return res.status(400).json({ error: 'এই চ্যানেলের কোনো প্রোডাক্ট বাছা হয়নি' });
   try {
     setTapsUntil(conv.id, new Date(Date.now() + TAPS_DAYS * 86_400_000).toISOString());
-    await sendProductCards({ ...conv, sent_by: 'admin' }, products);
+    await sendProductCards({ ...conv, sent_by: 'admin', staff: req.user.name }, products);
     if (conv.channel !== 'practice') markHumanReplied(conv.id);
     res.json({ ok: true });
   } catch (e) { res.status(400).json({ error: e.message }); }
@@ -823,6 +876,7 @@ app.post('/api/conversations/:id/send', needAuth, async (req, res) => {
       page_id: conv.page_id,
       from_page: 1,
       sender_type: 'admin',
+      staff: req.user.name,
       text,
       attachments: null,
       created_time,
@@ -916,6 +970,7 @@ app.post(
         page_id: conv.page_id,
         from_page: 1,
         sender_type: 'admin',
+        staff: req.user.name,
         text: '',
         attachments: JSON.stringify([attObj]),
         created_time,
@@ -929,6 +984,7 @@ app.post(
         page_id: conv.page_id,
         from_page: 1,
         sender_type: 'admin',
+        staff: req.user.name,
         text: '',
         attachments: [attObj],
         created_time,
@@ -971,7 +1027,7 @@ app.post('/api/conversations/:id/backfill', needAuth, async (req, res) => {
 // ---- full export: every conversation (from the very first message) as one JSON ----
 // GET /api/export/conversations.json           → all active Messenger pages
 // GET /api/export/conversations.json?page=<id> → only that page
-app.get('/api/export/conversations.json', needAuth, async (req, res) => {
+app.get('/api/export/conversations.json', needAdmin, async (req, res) => {
   try {
     const onlyPage = String(req.query.page || '').trim();
     const pubs = listPagesPublic(true).filter((p) => !onlyPage || String(p.id) === onlyPage);
@@ -1082,7 +1138,7 @@ app.post('/api/leads/:id/sync', needAuth, async (req, res) => {
   }
 });
 
-app.get('/api/leads.csv', needAuth, (req, res) => {
+app.get('/api/leads.csv', needAdmin, (req, res) => {
   const rows = getLeads(req.query.status, req.query.page);
   const nameOf = (id) => {
     const p = getPageById(id);
@@ -1149,7 +1205,7 @@ function seedPages() {
 const PORT = Number(process.env.PORT || 8080);
 export const server = app.listen(PORT, () => {
   console.log(`Aroshi Inbox চলছে: http://localhost:${server.address().port}`);
-  if (!passwordIsSet) {
+  if (!canSignIn()) {
     console.warn('⚠️  ADMIN_PASSWORD সেট করা নেই — কেউ লগইন করতে পারবে না।');
   }
   seedPages();

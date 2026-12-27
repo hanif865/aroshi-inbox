@@ -78,6 +78,19 @@ CREATE TABLE IF NOT EXISTS wa_accounts (
   updated_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS users (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  username      TEXT NOT NULL UNIQUE,
+  name          TEXT NOT NULL,
+  role          TEXT NOT NULL,       -- admin | staff
+  pass_hash     TEXT NOT NULL,
+  session_key   TEXT NOT NULL,       -- renewed to end every open session of the account
+  active        INTEGER NOT NULL DEFAULT 1,
+  owner         INTEGER NOT NULL DEFAULT 0, -- the account that ADMIN_PASSWORD opens
+  env_hash      TEXT DEFAULT '',
+  created_at    TEXT,
+  last_login_at TEXT
+);
 CREATE TABLE IF NOT EXISTS answers (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   question   TEXT NOT NULL,
@@ -272,6 +285,7 @@ ensureColumn('messages', 'payload', 'TEXT');     // what a tapped button stands 
 ensureColumn('chat_orders', 'form_code', 'TEXT'); // secret part of the order form's address
 ensureColumn('products', 'photo_colors', "TEXT DEFAULT '{}'"); // file -> colour shown in it
 ensureColumn('products', 'stock', "TEXT DEFAULT '{}'");        // "size|colour" -> pieces left; not listed = not counted
+ensureColumn('messages', 'staff', 'TEXT');       // name of the staff member who wrote it here
 ensureColumn('messages', 'reply_to', 'TEXT');    // mid of the message the customer replied to
 ensureColumn('products', 'related', "TEXT DEFAULT '[]'");        // ids of products that go with this one
 ensureColumn('shop_settings', 'comment_mode', "TEXT DEFAULT 'off'"); // off | review | auto
@@ -595,12 +609,14 @@ export function insertMessageIfNew(m) {
   // Facebook's own copy of a tap may have come first, without what the button stands for.
   const added = !info.changes && m.payload
     && db.prepare(`UPDATE messages SET payload = ? WHERE mid = ? AND conversation_id = ? AND payload IS NULL`).run(m.payload, m.mid, m.conversation_id).changes;
+  // Facebook's copy does not say who of the staff wrote it.
+  if (m.staff) db.prepare(`UPDATE messages SET staff = ? WHERE mid = ?`).run(m.staff, m.mid);
   return info.changes > 0 || !!added;
 }
 
 const _getMsgs = db.prepare(`
-SELECT mid, conversation_id, page_id, from_page, sender_type, text, attachments, understood, payload, reply_to, created_time FROM (
-  SELECT mid, conversation_id, page_id, from_page, sender_type, text, attachments, understood, payload, reply_to, created_time, rowid AS _rid
+SELECT mid, conversation_id, page_id, from_page, sender_type, staff, text, attachments, understood, payload, reply_to, created_time FROM (
+  SELECT mid, conversation_id, page_id, from_page, sender_type, staff, text, attachments, understood, payload, reply_to, created_time, rowid AS _rid
   FROM messages
   WHERE conversation_id = ?
   ORDER BY created_time DESC, rowid DESC
@@ -1536,3 +1552,21 @@ export const resetPracticeChat = db.transaction(() => {
 });
 
 export default db;
+
+// ---- accounts (rules and hashing are in accounts.js) ----
+export const listUsers = () => db.prepare(`SELECT * FROM users ORDER BY owner DESC, active DESC, name`).all();
+export const getUser = (id) => db.prepare(`SELECT * FROM users WHERE id = ?`).get(Number(id) || 0);
+export const getUserByName = (username) => db.prepare(`SELECT * FROM users WHERE username = ?`).get(username);
+export const getOwner = () => db.prepare(`SELECT * FROM users WHERE owner = 1`).get();
+export const touchLogin = (id) => db.prepare(`UPDATE users SET last_login_at = ? WHERE id = ?`).run(new Date().toISOString(), id);
+
+export function addUser({ username, name, role, pass_hash, session_key, owner = 0, env_hash = '' }) {
+  return Number(db.prepare(`INSERT INTO users (username, name, role, pass_hash, session_key, owner, env_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(username, name, role, pass_hash, session_key, owner, env_hash, new Date().toISOString()).lastInsertRowid);
+}
+
+const USER_FIELDS = ['username', 'name', 'role', 'pass_hash', 'session_key', 'active', 'env_hash'];
+export function updateUser(id, fields) {
+  const keys = Object.keys(fields).filter((k) => USER_FIELDS.includes(k));
+  db.prepare(`UPDATE users SET ${keys.map((k) => k + ' = ?').join(', ')} WHERE id = ?`).run(...keys.map((k) => fields[k]), id);
+}
