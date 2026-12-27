@@ -296,7 +296,7 @@ function buildOrderContext(conv, lead, history) {
   const status = (lead && lead.status ? String(lead.status).toLowerCase() : '');
   const { hasPhone, gavePhone, saysOrdered } = classifyConversation(conv, lead, history);
   const hasAddress = !!(lead && lead.address && String(lead.address).trim());
-  const orderId = lead && lead.order_id ? String(lead.order_id).trim() : '';
+  const orderId = lead && lead.order_id && !lead.crm_early ? String(lead.order_id).trim() : '';
   const crmStage = crmStatusText(lead && lead.crm_status);
   const hasOrder = !!(orderId || crmStage);
 
@@ -649,7 +649,7 @@ export async function finishOrder(conv, order, shop, products) {
   // Straight to the CRM (when it is on), before anything else could push the same lead.
   const crm = getCrmSettingsRaw();
   const pushed = crm.enabled && crm.auto_create && !conv.is_test
-    ? syncLeadToCrm(conv.id, { force: true }).then((r) => (r.ok || r.skipped === 'busy' ? '' : r.skipped), (e) => e.message)
+    ? syncLeadToCrm(conv.id, { final: true }).then((r) => (r.ok ? '' : r.skipped), (e) => e.message)
     : '';
 
   try {

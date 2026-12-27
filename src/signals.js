@@ -74,7 +74,7 @@ export function classifyConversation(conv, lead, history) {
   const hasPhone = !!(lead && lead.phone && String(lead.phone).trim());
   // On WhatsApp we always know the number, so it says nothing about having ordered.
   const gavePhone = hasPhone && !isWhatsApp;
-  const hasRecord = RECORD_STATUSES.includes(status) || !!(lead && (lead.order_id || lead.crm_status));
+  const hasRecord = RECORD_STATUSES.includes(status) || !!(lead && ((lead.order_id && !lead.crm_early) || lead.crm_status));
   const saysOrdered = ALREADY_ORDERED_RE.test(text);
   const complaint = COMPLAINT_RE.test(text)
     && (hasRecord || saysOrdered || (gavePhone && !POLICY_QUESTION_RE.test(text)));

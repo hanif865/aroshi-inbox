@@ -121,16 +121,19 @@ test('full order: size buttons, summary, button confirm, receipt, CRM, staff not
   assert.match(out[0].text, /ডেলিভারি: ৬০৳/);
   assert.match(out[0].text, /মোট: ৬৬০৳/);
   assert.deepEqual(out[0].options, [catalog.CONFIRM_TITLE, catalog.CHANGE_TITLE]);
-  assert.equal(crm.length, 0, 'nothing reaches the CRM before the customer confirms');
+  assert.equal(crm.length, 1, 'the number is in the CRM at once');
+  assert.equal(crm[0].address, '', 'the order itself waits for the customer to confirm');
+  const started = db.getLeadByConversation('b').order_id;
 
   calls.length = 0;
   out = await says('b', catalog.CONFIRM_TITLE);
   assert.equal(calls.length, 0, 'the button needs no model');
   assert.equal(out[0].file, 'image/jpeg');
   assert.match(out[1].text, /অর্ডার নেওয়া হয়েছে — #1001/);
-  assert.equal(crm.length, 1);
-  assert.deepEqual(crm[0].items, [{ code: 'beltv1', name: 'স্লিমিং বেল্ট', unitPrice: 300, qty: 2 }]);
-  assert.equal(crm[0].size, 'L');
+  assert.equal(crm.length, 2);
+  assert.equal(crm[1].orderId, started, 'and completes that same entry');
+  assert.deepEqual(crm[1].items, [{ code: 'beltv1', name: 'স্লিমিং বেল্ট', unitPrice: 300, qty: 2 }]);
+  assert.equal(crm[1].size, 'L');
   const lead = db.getLeadByConversation('b');
   assert.equal(lead.address, 'মিরপুর ১০, ঢাকা');
   assert.match(lead.order_id, /^sc/);
@@ -146,6 +149,7 @@ test('two sizes of one product still get the two-piece price', () => {
 test('an old summary cannot confirm a changed order', async () => {
   thread('c');
   await says('c', DETAILS, full());
+  crm.length = 0; // the number itself
   // The model says "confirm" while also changing the quantity: ask again instead.
   let out = await says('c', 'ঠিক আছে তবে ১টা', { action: 'confirm_order', order: { items: [{ product: 'P' + belt.id, qty: 1, size: 'L', color: '' }] } });
   assert.equal(crm.length, 0);

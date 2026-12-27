@@ -2913,8 +2913,9 @@ function leadRow(r) {
   const crmWrap = el('div', 'crm-cell');
   const crmStatus = el('span', 'crm-status');
   const renderCrm = () => {
-    crmStatus.textContent = r.order_id ? ('🧾 #' + String(r.order_id).slice(-8)) : '';
-    crmStatus.title = r.order_id ? ('CRM অর্ডার: ' + r.order_id + (r.crm_amount ? ' • ' + r.crm_amount + '৳' : '')) : '';
+    crmStatus.textContent = (r.order_id ? '🧾 #' + String(r.order_id).slice(-8) : '')
+      + (r.crm_error ? (r.crm_due ? ' ⏳ CRM-এ যায়নি, আবার চেষ্টা হবে' : ' ⚠️ CRM-এ যায়নি') : '');
+    crmStatus.title = r.crm_error || (r.order_id ? ('CRM অর্ডার: ' + r.order_id + (r.crm_amount ? ' • ' + r.crm_amount + '৳' : '')) : '');
   };
   renderCrm();
   const crmBtn = el('button', 'ghost crm-sync', r.order_id ? '↻ CRM সিংক' : '🧾 CRM-এ পাঠাও');
@@ -2928,6 +2929,7 @@ function leadRow(r) {
       if (!res.ok) { flash.textContent = ''; crmBtn.textContent = old; alert(d.error || 'CRM-এ পাঠানো যায়নি'); return; }
       r.order_id = d.orderId || r.order_id;
       if (d.amount != null) r.crm_amount = d.amount;
+      r.crm_error = null;
       renderCrm();
       crmBtn.textContent = '↻ CRM সিংক';
       flash.textContent = '✔ CRM';

@@ -311,6 +311,13 @@ ensureColumn('conversations', 'nudge_count', 'INTEGER DEFAULT 0');
 ensureColumn('conversations', 'is_test', 'INTEGER DEFAULT 0'); // practice mode answers only these; never sent to the CRM
 ensureColumn('conversations', 'call_as', 'TEXT');              // how this customer is addressed (আপু / ভাইয়া), only when the name made it clear
 ensureColumn('leads', 'prev_order_ids', 'TEXT');               // CRM ids of earlier orders, as ",id1,id2,"
+// A number goes to the CRM as soon as it is typed (see crm.js).
+ensureColumn('leads', 'crm_early', 'INTEGER DEFAULT 0');       // 1: sent by itself, the customer has not confirmed an order in the chat
+ensureColumn('leads', 'crm_due', 'TEXT');                      // when to try (again); empty when nothing is waiting
+ensureColumn('leads', 'crm_tries', 'INTEGER DEFAULT 0');
+ensureColumn('leads', 'crm_error', 'TEXT');
+ensureColumn('leads', 'crm_sent', 'TEXT');                     // what the CRM was last told, as JSON
+ensureColumn('leads', 'phone_said', 'TEXT');                   // the message the number came in
 // Smart reply tiers: debounce/quiet-gap delay (seconds) per priority tier.
 ensureColumn('tiktok_accounts', 'problem', "TEXT DEFAULT ''");
 ensureColumn('answers', 'page_id', "TEXT DEFAULT ''");
@@ -748,6 +755,15 @@ export function setLeadCrmResult(convId, { order_id, crm_status, crm_amount } = 
     (crm_amount == null ? null : Number(crm_amount)), (crm_amount == null ? null : Number(crm_amount)),
     now, now, String(convId || '')
   );
+}
+
+const CRM_STATE = ['crm_early', 'crm_due', 'crm_tries', 'crm_error', 'crm_sent', 'phone_said', 'prev_order_ids'];
+export function setLeadCrmState(convId, fields) {
+  const keys = Object.keys(fields).filter((k) => CRM_STATE.includes(k));
+  db.prepare(`UPDATE leads SET ${keys.map((k) => k + ' = ?').join(', ')} WHERE conversation_id = ?`).run(...keys.map((k) => fields[k]), String(convId));
+}
+export function getDueLeads(nowIso) {
+  return db.prepare(`SELECT conversation_id FROM leads WHERE crm_due <= ? ORDER BY crm_due LIMIT 50`).all(nowIso).map((r) => r.conversation_id);
 }
 
 // ---- pages (managed from the UI) ----
@@ -1476,13 +1492,18 @@ export const confirmOpenOrder = db.transaction((convId, { delivery, total, lead_
   const conv = getConversation(convId) || {};
   if (conv.channel !== 'practice' && !conv.is_test) for (const i of cur.items) takeStock(i);
   const one = cur.items.length === 1 ? cur.items[0] : { size: '', color: '' };
+  // The entry this customer's number started is completed by this order; an older one is another order.
+  const lead = getLeadByConversation(convId) || {};
+  const recent = new Date(Date.now() - DRAFT_DAYS * 24 * 3600_000).toISOString();
+  const keep = lead.crm_early && lead.crm_synced_at >= recent ? 1 : 0;
   db.prepare(`
     UPDATE leads SET customer_name = ?, phone = ?, address = ?, note = ?, status = 'new', qty = ?, size = ?, color = ?,
       unit_price = NULL, crm_status = NULL, crm_amount = NULL,
-      prev_order_ids = CASE WHEN COALESCE(order_id, '') <> '' THEN COALESCE(prev_order_ids, ',') || order_id || ',' ELSE prev_order_ids END,
-      order_id = NULL, updated_at = ?
+      crm_early = 0, crm_due = NULL, crm_tries = 0, crm_error = NULL,
+      prev_order_ids = CASE WHEN COALESCE(order_id, '') <> '' AND NOT ? THEN COALESCE(prev_order_ids, ',') || order_id || ',' ELSE prev_order_ids END,
+      order_id = CASE WHEN ? THEN order_id END, updated_at = ?
     WHERE conversation_id = ?
-  `).run(cur.name, cur.phone, cur.address, lead_note, cur.items.reduce((n, i) => n + i.qty, 0), one.size, one.color, now, String(convId));
+  `).run(cur.name, cur.phone, cur.address, lead_note, cur.items.reduce((n, i) => n + i.qty, 0), one.size, one.color, keep, keep, now, String(convId));
   return getLastConfirmedOrder(convId);
 });
 

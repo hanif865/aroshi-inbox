@@ -9,9 +9,12 @@ import {
   getConversation,
   getLastConfirmedOrder,
   getLastCustomerAt,
+  getDueLeads,
   getOpenOrder,
   getPageById,
   setLeadCrmResult,
+  setLeadCrmState,
+  setLeadPhoneIfEmpty,
   insertMessageIfNew,
   touchConversationOnSend,
 } from './db.js';
@@ -19,6 +22,7 @@ import { sendTaggedMessage, sendTextMessage } from './graph.js';
 import { broadcast } from './events.js';
 import { registerOwnSend } from './ownSends.js';
 import { orderGroups } from './catalog.js';
+import { isStopping, whileBusy } from './busy.js';
 
 // Unit price for an order of `qty` pieces. qty_prices holds bundle totals ("2=600, 3=850");
 // the CRM multiplies unitPrice × qty, so a bundle total is divided back per piece.
@@ -33,7 +37,9 @@ export function unitPriceFor(qty, lead, cfg) {
 // Build the inbound-order request body from a lead + its conversation.
 function buildOrderItems(lead, conv, cfg) {
   const qty = Math.max(1, Number(lead.qty) || 1);
-  const order = conv && getLastConfirmedOrder(conv.id);
+  // Nothing confirmed yet: what the customer has picked so far is the best guess.
+  const open = conv && !lead.order_id && getOpenOrder(conv.id);
+  const order = open && open.items.length ? open : conv && getLastConfirmedOrder(conv.id);
   // Several items: exactly what the customer confirmed. A single item follows the lead,
   // so staff can still correct the quantity in the Orders tab before pushing again.
   if (order && order.items.length > 1) {
@@ -46,7 +52,7 @@ function buildOrderItems(lead, conv, cfg) {
   }
   if (order && order.items.length) {
     const [i] = order.items;
-    return [{ code: i.code || 'P' + i.product_id, name: i.name, unitPrice: unitPriceFor(qty, lead, { unit_price: i.price, qty_prices: i.qty_prices }), qty }];
+    return [{ code: i.code || 'P' + i.product_id, name: i.name, unitPrice: unitPriceFor(order === open ? i.qty : qty, lead, { unit_price: i.price, qty_prices: i.qty_prices }), qty: order === open ? i.qty : qty }];
   }
   return [{
     code: cfg.product_code || 'beltv1',
@@ -71,11 +77,25 @@ function buildOrderBody(lead, conv, cfg, { includeOrderId = false } = {}) {
     source: String(source || 'messenger'),
     channel: lead.channel || 'messenger',
     contactRef: lead.customer_id || '',
-    note: lead.note || 'Inbox order',
+    note: lead.note || (lead.crm_early ? earlyNote(lead, conv) : 'Inbox order'),
     items: buildOrderItems(lead, conv, cfg),
   };
+  // Without this the CRM cannot message the customer by itself: a number alone is not an order yet.
+  if (lead.crm_early) delete body.contactRef;
   if (includeOrderId && lead.order_id) body.orderId = lead.order_id;
   return body;
+}
+
+// What the person calling should know about an entry that came from a number alone.
+function earlyNote(lead, conv) {
+  const page = getPageById(lead.page_id);
+  const said = String(lead.phone_said || '').replace(/\s+/g, ' ').trim();
+  return [
+    `ইনবক্স থেকে নম্বর${page ? ` (${page.name})` : ''}`,
+    conv && conv.ad_title ? `অ্যাড: ${conv.ad_title}` : '',
+    lead.address ? '' : 'ঠিকানা বাকি',
+    /\p{L}{2}/u.test(said) ? `কাস্টমার লিখেছেন: ${said.slice(0, 300)}` : '',
+  ].filter(Boolean).join('। ');
 }
 
 async function postOrder(cfg, body) {
@@ -87,6 +107,7 @@ async function postOrder(cfg, body) {
     method: 'POST',
     headers,
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(20_000),
   });
   let data;
   try { data = await res.json(); } catch { data = {}; }
@@ -94,64 +115,152 @@ async function postOrder(cfg, body) {
     const msg = (data && (data.error || data.message)) || `CRM ${res.status}`;
     const err = new Error(msg);
     err.detail = data;
+    err.status = res.status;
     throw err;
   }
   return data;
 }
 
-// Push one lead to the CRM. Creates a new order, or updates it when order_id exists
-// (or force a create regardless). Returns { ok, action, orderId, amount }.
-const syncing = new Set(); // one push at a time per chat, so an order is never created twice
-export async function syncLeadToCrm(convId, opts = {}) {
-  if (syncing.has(convId)) return { ok: false, skipped: 'busy' };
-  syncing.add(convId);
-  try { return await pushLead(convId, opts); } finally { syncing.delete(convId); }
+// The parts of a lead the CRM keeps. Compared with what it was last told, they show what changed.
+const forCrm = (lead) => ({
+  customerName: String(lead.customer_name || '').trim(),
+  phone: String(lead.phone || '').trim(),
+  address: String(lead.address || '').trim(),
+  size: String(lead.size || '').trim(),
+  color: String(lead.color || '').trim(),
+  qty: Math.max(1, Number(lead.qty) || 1),
+  unitPrice: Number(lead.unit_price) || 0,
+});
+
+function changesFor(lead, conv, cfg) {
+  if (!lead.crm_sent) return null; // pushed before this was kept: staff decide
+  const told = JSON.parse(lead.crm_sent);
+  const changed = Object.entries(forCrm(lead)).filter(([k, v]) => v && v !== told[k]);
+  if (!changed.length) return null;
+  const { qty, unitPrice, ...fields } = Object.fromEntries(changed);
+  return { orderId: lead.order_id, ...fields, ...(qty || unitPrice ? { items: buildOrderItems(lead, conv, cfg) } : {}) };
 }
 
-async function pushLead(convId, { force = false }) {
+// Push one lead to the CRM. Creates a new order, or updates it when order_id exists
+// (or force a create regardless). Returns { ok, action, orderId, amount }.
+//   auto:  no one pressed anything. An update carries only what changed, so work done in the CRM stays.
+//   final: the customer confirmed this order in the chat.
+const turns = new Map(); // one push at a time per chat, so an order is never created twice
+export function syncLeadToCrm(convId, opts = {}) {
+  const run = (turns.get(convId) || Promise.resolve()).catch(() => {}).then(() => whileBusy(() => pushLead(convId, opts)));
+  turns.set(convId, run);
+  const done = () => { if (turns.get(convId) === run) turns.delete(convId); };
+  run.then(done, done);
+  return run;
+}
+
+async function pushLead(convId, { force = false, auto = false, final = false }) {
   const cfg = getCrmSettingsRaw();
   if (!cfg.enabled) return { ok: false, skipped: 'crm_disabled' };
   if (!cfg.api_url || !cfg.api_key) return { ok: false, skipped: 'crm_unconfigured' };
 
-  const lead = getLeadByConversation(convId);
+  let lead = getLeadByConversation(convId);
   if (!lead) return { ok: false, skipped: 'no_lead' };
   if (!lead.phone || !String(lead.phone).trim()) return { ok: false, skipped: 'no_phone' };
 
   const conv = getConversation(convId);
   if (conv && conv.is_test) return { ok: false, skipped: 'test_chat' };
   const isUpdate = !force && !!lead.order_id;
-  const body = buildOrderBody(lead, conv, cfg, { includeOrderId: isUpdate });
+  if (final) setLeadCrmState(convId, { crm_early: 0 });
+  else if (auto && !isUpdate) setLeadCrmState(convId, { crm_early: 1 });
+  lead = getLeadByConversation(convId);
 
-  const data = await postOrder(cfg, body);
+  const body = auto && isUpdate ? changesFor(lead, conv, cfg) : buildOrderBody(lead, conv, cfg, { includeOrderId: isUpdate });
+  if (!body) {
+    setLeadCrmState(convId, { crm_due: null, crm_tries: 0, crm_error: null });
+    return { ok: false, skipped: 'unchanged' };
+  }
+
+  let data;
+  let created = !isUpdate;
+  try {
+    data = await postOrder(cfg, body);
+  } catch (e) {
+    // The entry was already closed or deleted in the CRM, but the customer has just ordered.
+    if (!final || !isUpdate || ![404, 409].includes(e.status)) throw e;
+    data = await postOrder(cfg, buildOrderBody(lead, conv, cfg));
+    created = true;
+    setLeadCrmState(convId, { prev_order_ids: (lead.prev_order_ids || ',') + lead.order_id + ',' });
+  }
   const orderId = String(data.orderId || lead.order_id || '');
   setLeadCrmResult(convId, {
     order_id: orderId,
-    crm_status: data.status || (isUpdate ? 'updated' : 'created'),
+    // The bot speaks from this, and a number alone is not an order it may talk about.
+    crm_status: lead.crm_early ? '' : data.status || (created ? 'created' : 'updated'),
     crm_amount: data.amount != null ? Number(data.amount) : null,
   });
-  return { ok: true, action: isUpdate ? 'updated' : 'created', orderId, amount: data.amount };
+  setLeadCrmState(convId, { crm_due: null, crm_tries: 0, crm_error: null, crm_sent: JSON.stringify(forCrm(lead)) });
+  return { ok: true, action: created ? 'created' : 'updated', orderId, amount: data.amount };
 }
 
-// Auto-rule: when enabled + auto_create is on and the lead has BOTH phone and
-// address but no CRM order yet, create the order. Safe to call often; never throws.
+const autoOn = () => { const c = getCrmSettingsRaw(); return !!(c.enabled && c.auto_create); };
+const DAY = 24 * 3600_000;
+
+// The customer typed a number: keep it, and have it in the CRM right away.
+// Old messages that only now arrive (a page just connected) are not news.
+export function phoneGiven(convId, { phone, text, at }) {
+  setLeadPhoneIfEmpty(convId, phone);
+  const conv = getConversation(convId);
+  const lead = getLeadByConversation(convId);
+  if (!autoOn() || !lead || lead.order_id || (conv && conv.is_test)) return;
+  if (Date.now() - new Date(at).getTime() > DAY) return;
+  setLeadCrmState(convId, { crm_due: new Date().toISOString(), crm_tries: 0, phone_said: text || '' });
+  return maybeAutoSyncLead(convId);
+}
+
+const WAITS = [1, 2, 5, 15, 30, 60]; // minutes before the next try; then hourly for a week
+const MAX_TRIES = 170;
+const REFUSED = { 404: 'অর্ডারটা CRM-এ আর নেই', 409: 'CRM-এ এই অর্ডার আর বদলানো যায় না, সেখানে হাতে ঠিক করুন' };
+
+// Sends what the CRM does not have yet: a number just typed, or a detail filled in later.
+// Safe to call often; never throws.
 export async function maybeAutoSyncLead(convId) {
+  if (!autoOn()) return;
+  const lead = getLeadByConversation(convId);
+  if (!lead) return;
+  const has = (v) => !!String(v || '').trim();
+  const complete = has(lead.phone) && has(lead.address) && !getOpenOrder(convId); // staff filled it in
+  if (!lead.order_id && !lead.crm_due && !complete) return;
   try {
-    const cfg = getCrmSettingsRaw();
-    if (!cfg.enabled || !cfg.auto_create) return;
-    const lead = getLeadByConversation(convId);
-    if (!lead) return;
-    if (lead.order_id) return; // already captured
-    if (getOpenOrder(convId)) return; // the agent is still taking this order
-    const hasPhone = !!(lead.phone && String(lead.phone).trim());
-    const hasAddress = !!(lead.address && String(lead.address).trim());
-    if (!hasPhone || !hasAddress) return;
-    const r = await syncLeadToCrm(convId, { force: true });
+    const r = await syncLeadToCrm(convId, { auto: true });
     if (r.ok) {
-      console.log(`[crm] auto-created order ${r.orderId} for conversation ${convId}`);
-    }
+      console.log(`[crm] ${r.action} order ${r.orderId} for conversation ${convId}`);
+      broadcast('lead', { conversation_id: convId });
+    } else if (['no_phone', 'test_chat'].includes(r.skipped)) setLeadCrmState(convId, { crm_due: null });
   } catch (e) {
-    console.error(`[crm] auto-sync error for ${convId}:`, e.message);
+    const tries = (getLeadByConversation(convId).crm_tries || 0) + 1;
+    const passing = !e.status || e.status >= 500 || [401, 403, 408, 425, 429].includes(e.status);
+    const wait = WAITS[Math.min(tries, WAITS.length) - 1] * 60_000;
+    setLeadCrmState(convId, {
+      crm_tries: tries,
+      crm_due: passing && tries < MAX_TRIES ? new Date(Date.now() + wait).toISOString() : null,
+      crm_error: (lead.order_id && REFUSED[e.status]) || `CRM: ${e.message}`,
+    });
+    console.error(`[crm] auto-sync error for ${convId} (try ${tries}):`, e.message);
+    broadcast('lead', { conversation_id: convId });
   }
+}
+
+let retrying = false;
+export async function retryDueLeads() {
+  if (retrying || isStopping()) return;
+  retrying = true;
+  try {
+    for (const id of getDueLeads(new Date().toISOString())) {
+      if (isStopping()) return;
+      await maybeAutoSyncLead(id);
+    }
+  } finally { retrying = false; }
+}
+export function startCrmRetries() {
+  const run = () => retryDueLeads().catch((e) => console.error('[crm] retry error:', e.message));
+  setTimeout(run, 5000).unref();
+  setInterval(run, 60_000).unref();
 }
 
 // ---- Post-purchase order-status follow-up (SafeCommerce → customer) ----
@@ -229,6 +338,7 @@ export async function handleSafeCommerceEvent(payload) {
     broadcast('lead', { id: known.id });
   }
   if (!d.send) return { ok: true, matched: false, reason: 'no_rule', event: d.event };
+  if (known && known.crm_early && known.order_id === d.orderId) return { ok: true, matched: false, reason: 'number_only', orderId: d.orderId };
 
   // Find the lead/conversation this order maps to (created in the inbox, Phase 1).
   const lead = known;

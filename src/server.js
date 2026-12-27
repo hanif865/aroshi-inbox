@@ -80,7 +80,7 @@ import { assist, ASSIST_KINDS } from './assistant.js';
 import { orderFormView, submitOrderForm } from './orderForm.js';
 import { PRODUCT_DIR, mimeOfFile, sendProductCards } from './outbound.js';
 import { sendTextMessage, sendMediaMessage, fetchConversationMessages, fetchMedia, fetchSubscribedApps, fetchAllConversations, fetchAllConversationMessages } from './graph.js';
-import { syncLeadToCrm, maybeAutoSyncLead, handleSafeCommerceEvent } from './crm.js';
+import { syncLeadToCrm, maybeAutoSyncLead, handleSafeCommerceEvent, startCrmRetries } from './crm.js';
 import { startNudger } from './nudger.js';
 import { handleFeedChange, ignoreComment, planComment, resumeComments, sendComment, setPostProducts } from './comments.js';
 import { countRequests, startStopping } from './busy.js';
@@ -1105,7 +1105,7 @@ app.patch('/api/leads/:id', needAuth, (req, res) => {
   try { updateLead(id, req.body || {}); } catch (e) { return res.status(400).json({ error: e.message }); }
   broadcast('lead', { id });
   res.json({ ok: true });
-  // After a lead edit (e.g. address just filled in), auto-create the CRM order if eligible.
+  // A detail just filled in (an address, a size) goes to the CRM too.
   const lead = getLeadById(id);
   if (lead && lead.conversation_id) {
     maybeAutoSyncLead(lead.conversation_id)
@@ -1127,7 +1127,6 @@ app.post('/api/leads/:id/sync', needAuth, async (req, res) => {
         no_lead: 'লিড পাওয়া যায়নি',
         no_phone: 'এই লিডে ফোন নম্বর নেই',
         test_chat: 'এটা টেস্ট চ্যাট, CRM-এ যায় না',
-        busy: 'এই অর্ডার এখনই CRM-এ যাচ্ছে, একটু পরে দেখুন',
       }[r.skipped] || 'CRM-এ পাঠানো যায়নি';
       return res.status(400).json({ error: reason });
     }
@@ -1213,6 +1212,7 @@ export const server = app.listen(PORT, () => {
   startWhatsApp();
   startNudger();
   startAiRecovery();
+  startCrmRetries();
   resumeComments();
   startBackups();
 });

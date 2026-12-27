@@ -2,7 +2,7 @@
 import { fetchConversations, fetchConversationByUser } from './graph.js';
 import { broadcast } from './events.js';
 import { scheduleAiReply } from './ai.js';
-import { maybeAutoSyncLead } from './crm.js';
+import { phoneGiven } from './crm.js';
 import { isOwnMid, matchOwnSend } from './ownSends.js';
 import { extractPhone, isSystemNotice } from './signals.js';
 export { extractPhone };
@@ -14,7 +14,6 @@ import {
   incrementLocalUnread,
   insertMessageIfNew,
   upsertLead,
-  setLeadPhoneIfEmpty,
   setConversationAdInfo,
 } from './db.js';
 
@@ -73,7 +72,7 @@ export function storeMessages(pageId, convId, msgs, opts = {}) {
     }
     if (inserted && !fromPage) {
       const phone = extractPhone(m.message || '');
-      if (phone) { setLeadPhoneIfEmpty(convId, phone); maybeAutoSyncLead(convId); }
+      if (phone) phoneGiven(convId, { phone, text: m.message, at: m.created_time });
       // Detect shared ad post / product card from Messenger polling if present
       const share = m.shares && Array.isArray(m.shares.data) && m.shares.data[0];
       if (share && (share.name || share.link || share.id)) {

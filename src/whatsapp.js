@@ -29,7 +29,7 @@ import {
 import { extractPhone } from './poller.js';
 import { broadcast } from './events.js';
 import { markHumanReplied, registerAiWaSender, scheduleAiReply } from './ai.js';
-import { maybeAutoSyncLead } from './crm.js';
+import { phoneGiven } from './crm.js';
 import { matchOwnSend } from './ownSends.js';
 
 const DB_PATH = process.env.DB_PATH || './data/inbox.db';
@@ -302,8 +302,10 @@ async function handleIncomingWaMessage(accountId, sock, m, { isLive = true } = {
       customer_name: customerName,
     });
 
-    const detectedPhone = jidPhone || (!fromPage ? extractPhone(text) : null);
-    if (detectedPhone) { setLeadPhoneIfEmpty(convId, detectedPhone); maybeAutoSyncLead(convId); }
+    // Every WhatsApp chat comes with a number; only one the customer writes counts as given.
+    if (jidPhone) setLeadPhoneIfEmpty(convId, jidPhone);
+    const typed = !fromPage && extractPhone(text);
+    if (typed) phoneGiven(convId, { phone: typed, text, at: createdTime });
 
     // Capture Click-to-WhatsApp Ad referral info directly from Baileys message contextInfo
     if (!fromPage) {

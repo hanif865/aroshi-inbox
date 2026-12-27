@@ -6,10 +6,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   getMessage, getTiktokAccount, getTiktokApp, incrementLocalUnread, insertMessageIfNew, saveTiktokAccount,
-  setLeadPhoneIfEmpty, setMessageContent, upsertConversation, upsertLead,
+  setMessageContent, upsertConversation, upsertLead,
 } from './db.js';
 import { markHumanReplied, scheduleAiReply } from './ai.js';
-import { maybeAutoSyncLead } from './crm.js';
+import { phoneGiven } from './crm.js';
 import { broadcast } from './events.js';
 import { UPLOAD_DIR, registerChannel } from './outbound.js';
 import { isOwnMid, matchOwnSend, registerOwnMid, registerOwnSend } from './ownSends.js';
@@ -179,7 +179,7 @@ export async function handleTiktokEvent(body) {
   if (!echo) {
     incrementLocalUnread(convId, 1);
     const phone = extractPhone(text);
-    if (phone) { setLeadPhoneIfEmpty(convId, phone); maybeAutoSyncLead(convId); }
+    if (phone) phoneGiven(convId, { phone, text, at: created_time });
   } else if (!own) markHumanReplied(convId); // answered from the TikTok app itself
   if (hasPicture) {
     try {
