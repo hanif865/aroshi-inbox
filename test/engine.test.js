@@ -178,6 +178,7 @@ test('CRM totals follow the bundle price', async () => {
 });
 
 test('order updates: normal message inside 24h, a staff note after it', async () => {
+  db.saveCrmSettings({ notify_customer: true });
   const ev = (orderId, phase) => handleSafeCommerceEvent({ event: 'order.courier_updated', orderId, data: { phase }, order: {} });
   for (const id of ['s1', 's2']) { thread(id); db.setLeadCrmResult(id, { order_id: 'O_' + id, crm_status: 'created' }); }
   db.insertMessageIfNew({ mid: 's' + ++n, conversation_id: 's1', from_page: 0, text: 'ok', created_time: iso(3600) });

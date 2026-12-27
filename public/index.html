@@ -729,13 +729,17 @@
 
         <!-- Post-purchase order-status webhook -->
         <div class="channel-section">
-          <h3 style="margin:0 0 8px">📦 অর্ডার-স্ট্যাটাস ফলো-আপ (SafeCommerce ওয়েবহুক)</h3>
-          <p class="muted small" style="margin:0 0 10px">অর্ডার confirmed/shipped/delivered/ডেলিভারির জন্য বের হলে কাস্টমারকে অটো Messenger আপডেট পাঠায় (n8n "SafeCommerce Events"-এর বদলে)। SafeCommerce-এর ইভেন্ট ওয়েবহুক নিচের URL-এ POST করতে সেট করুন, আর n8n-এর পুরনোটা বন্ধ করে দিন:</p>
+          <h3 style="margin:0 0 8px">📦 CRM থেকে অর্ডারের আপডেট (ওয়েবহুক)</h3>
+          <p class="muted small" style="margin:0 0 10px">CRM-এ কনফার্ম, কুরিয়ার, ডেলিভারি বা ঠিকানা বদলালে অর্ডার ট্যাবে নিজে চলে আসবে। CRM-এর <strong>Stores → 📡 Webhook</strong>-এ নিচের URL আর Signing secret বসিয়ে Enabled টিক দিন, তারপর Save।</p>
           <div class="ref-box">
             <div><strong>URL:</strong> <code id="scWebhookUrl"></code></div>
-            <div><strong>Header:</strong> <code>X-Webhook-Secret: <span id="scWebhookSecret"></span></code></div>
-            <button id="copyScWebhookBtn" type="button" class="ghost" style="margin-top:8px">📋 URL ও সিক্রেট কপি করুন</button>
+            <div><strong>Signing secret:</strong> <code id="scWebhookSecret"></code></div>
+            <button type="button" class="ghost" data-copy="scWebhookUrl" style="margin-top:8px">📋 URL কপি</button>
+            <button type="button" class="ghost" data-copy="scWebhookSecret" style="margin-top:8px">📋 সিক্রেট কপি</button>
           </div>
+          <p id="scLastEvent" class="small" style="margin:10px 0"></p>
+          <label><input type="checkbox" id="crm-notify" style="width:auto;margin-right:6px;vertical-align:middle" /> অর্ডার কনফার্ম বা কুরিয়ারে গেলে কাস্টমারকে মেসেজ পাঠাও</label>
+          <p class="muted small" style="margin:4px 0 0">শুধু নম্বর লিখে যে অর্ডার হয়েছে, সেগুলোতে মেসেজ যায় না।</p>
         </div>
       </div>
     </section>

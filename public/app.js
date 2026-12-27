@@ -344,7 +344,7 @@ function connectSSE() {
     es.addEventListener('lead', () => {
       loadConversations();
       refreshOrderPanel();
-      if (state.activeTab === 'orders') loadLeads();
+      if (state.activeTab === 'orders') refreshLeads();
     });
 
     es.addEventListener('wa_status', (e) => {
@@ -1072,19 +1072,24 @@ function populateCrmForm() {
   const scUrl = `${location.origin}/api/webhook/safecommerce`;
   $('#scWebhookUrl').textContent = scUrl;
   $('#scWebhookSecret').textContent = s.sc_webhook_secret || '';
+  $('#scLastEvent').textContent = s.sc_last_event_at ? '✅ CRM থেকে শেষ খবর এসেছে: ' + new Date(s.sc_last_event_at).toLocaleString('bn-BD') : '⏳ CRM থেকে এখনো কোনো খবর আসেনি।';
+  $('#crm-notify').checked = !!s.notify_customer;
 }
 
-$('#copyScWebhookBtn').addEventListener('click', () => {
-  const url = $('#scWebhookUrl').textContent;
-  const sec = $('#scWebhookSecret').textContent;
-  const snippet = `URL: ${url}\nHeader: X-Webhook-Secret: ${sec}`;
-  if (navigator.clipboard) {
-    navigator.clipboard.writeText(snippet).then(() => {
-      const b = $('#copyScWebhookBtn');
-      b.textContent = '✓ কপি হয়েছে!';
-      setTimeout(() => { b.textContent = '📋 URL ও সিক্রেট কপি করুন'; }, 1800);
+for (const b of document.querySelectorAll('[data-copy]')) {
+  const label = b.textContent;
+  b.addEventListener('click', () => {
+    if (!navigator.clipboard) return;
+    navigator.clipboard.writeText($('#' + b.dataset.copy).textContent).then(() => {
+      b.textContent = '✓ কপি হয়েছে';
+      setTimeout(() => { b.textContent = label; }, 1800);
     }).catch(() => {});
-  }
+  });
+}
+$('#crm-notify').addEventListener('change', async (e) => {
+  const want = e.target.checked;
+  const res = await api('/api/crm/settings', { method: 'POST', body: JSON.stringify({ notify_customer: want }) }).catch(() => null);
+  if (!res || !res.ok) e.target.checked = !want;
 });
 
 // ---------- Re-engage nudge settings ----------
@@ -2836,7 +2841,19 @@ if (exportConvosBtn) {
 
 async function loadOrdersSilently() { try { await loadLeads(); } catch {} }
 
+// News must not wipe what someone is typing: the list waits for them to leave the field,
+// and a row with changes not saved yet stays as it is.
+let leadsWaiting = false;
+const typingInLeads = () => $('#leadRows').contains(document.activeElement) && document.activeElement.matches('input, textarea, select');
+function refreshLeads() {
+  if (typingInLeads()) leadsWaiting = true;
+  else loadLeads();
+}
+$('#leadRows').addEventListener('focusout', () => setTimeout(() => { if (leadsWaiting && !typingInLeads()) loadLeads(); }));
+$('#leadRows').addEventListener('input', (e) => { e.target.closest('tr').dataset.unsaved = '1'; });
+
 async function loadLeads() {
+  leadsWaiting = false;
   const status = $('#statusFilter').value;
   const qs = 'status=' + encodeURIComponent(status) + '&page=' + encodeURIComponent(state.pageFilter);
   $('#exportCsv').href = '/api/leads.csv?' + qs;
@@ -2847,12 +2864,14 @@ async function loadLeads() {
   } catch { return; }
   $('#leadCount').textContent = toBnDigits(rows.length) + ' টি অর্ডার';
   const tb = $('#leadRows');
-  tb.innerHTML = '';
-  for (const r of rows) tb.appendChild(leadRow(r));
+  const unsaved = new Map([...tb.children].filter((tr) => tr.dataset.unsaved).map((tr) => [tr.dataset.id, tr]));
+  tb.replaceChildren(...rows.map((r) => unsaved.get(String(r.id)) || leadRow(r)));
 }
 
+const CRM_STAGES = { placed: '', confirmed: '✅ কনফার্ম', shipped: '🚚 কুরিয়ারে', delivered: '📦 ডেলিভার্ড', cancelled: '❌ বাতিল' };
 function leadRow(r) {
   const tr = el('tr');
+  tr.dataset.id = r.id;
   const whose = r.customer_name || 'ক্রেতা';
   const name = el('input'); name.value = r.customer_name || ''; name.setAttribute('aria-label', 'নাম: ' + whose);
   const phone = el('input'); phone.value = r.phone || ''; phone.placeholder = '01…'; phone.setAttribute('aria-label', 'ফোন: ' + whose);
@@ -2891,7 +2910,7 @@ function leadRow(r) {
   btn.addEventListener('click', async () => {
     btn.disabled = true;
     try {
-      await api('/api/leads/' + r.id, {
+      const res = await api('/api/leads/' + r.id, {
         method: 'PATCH',
         body: JSON.stringify({
           customer_name: name.value,
@@ -2903,6 +2922,8 @@ function leadRow(r) {
           status: sel.value,
         }),
       });
+      if (!res.ok) { alert((await res.json().catch(() => ({}))).error || 'সেভ করা যায়নি'); return; }
+      delete tr.dataset.unsaved;
       flash.textContent = '✔';
       setTimeout(() => (flash.textContent = ''), 1500);
     } finally { btn.disabled = false; }
@@ -2913,7 +2934,8 @@ function leadRow(r) {
   const crmWrap = el('div', 'crm-cell');
   const crmStatus = el('span', 'crm-status');
   const renderCrm = () => {
-    crmStatus.textContent = (r.order_id ? '🧾 #' + String(r.order_id).slice(-8) : '')
+    const stage = CRM_STAGES[r.crm_stage] ?? r.crm_status;
+    crmStatus.textContent = (r.order_id ? '🧾 #' + String(r.order_id).slice(-8) + (stage ? ' ' + stage : '') : '')
       + (r.crm_error ? (r.crm_due ? ' ⏳ CRM-এ যায়নি, আবার চেষ্টা হবে' : ' ⚠️ CRM-এ যায়নি') : '');
     crmStatus.title = r.crm_error || (r.order_id ? ('CRM অর্ডার: ' + r.order_id + (r.crm_amount ? ' • ' + r.crm_amount + '৳' : '')) : '');
   };

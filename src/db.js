@@ -317,6 +317,9 @@ ensureColumn('leads', 'crm_due', 'TEXT');                      // when to try (a
 ensureColumn('leads', 'crm_tries', 'INTEGER DEFAULT 0');
 ensureColumn('leads', 'crm_error', 'TEXT');
 ensureColumn('leads', 'crm_sent', 'TEXT');                     // what the CRM was last told, as JSON
+ensureColumn('leads', 'crm_event_at', 'TEXT');                 // when the CRM's last news about this order happened
+ensureColumn('crm_settings', 'notify_customer', 'INTEGER DEFAULT 0'); // message the customer when the order moves on
+ensureColumn('crm_settings', 'sc_last_event_at', 'TEXT');
 ensureColumn('leads', 'phone_said', 'TEXT');                   // the message the number came in
 // Smart reply tiers: debounce/quiet-gap delay (seconds) per priority tier.
 ensureColumn('tiktok_accounts', 'problem', "TEXT DEFAULT ''");
@@ -757,11 +760,20 @@ export function setLeadCrmResult(convId, { order_id, crm_status, crm_amount } = 
   );
 }
 
-const CRM_STATE = ['crm_early', 'crm_due', 'crm_tries', 'crm_error', 'crm_sent', 'phone_said', 'prev_order_ids'];
+const CRM_STATE = ['crm_early', 'crm_due', 'crm_tries', 'crm_error', 'crm_sent', 'phone_said', 'prev_order_ids', 'crm_status', 'crm_event_at', 'address', 'status'];
 export function setLeadCrmState(convId, fields) {
   const keys = Object.keys(fields).filter((k) => CRM_STATE.includes(k));
   db.prepare(`UPDATE leads SET ${keys.map((k) => k + ' = ?').join(', ')} WHERE conversation_id = ?`).run(...keys.map((k) => fields[k]), String(convId));
 }
+export const getLeadsWithOrder = (orderId) => db.prepare(`SELECT * FROM leads WHERE order_id = ?`).all(String(orderId || '-'));
+export const getLeadsInCrm = (sinceIso) => db.prepare(`SELECT * FROM leads WHERE COALESCE(order_id, '') <> '' AND crm_synced_at >= ? ORDER BY crm_synced_at DESC`).all(sinceIso);
+// The order this chat had is over; what comes next is another one.
+export function closeLeadOrder(convId) {
+  db.prepare(`UPDATE leads SET prev_order_ids = COALESCE(prev_order_ids, ',') || order_id || ',', order_id = NULL, status = 'new',
+    crm_early = 0, crm_status = NULL, crm_amount = NULL, crm_sent = NULL, crm_error = NULL, crm_event_at = NULL
+    WHERE conversation_id = ? AND COALESCE(order_id, '') <> ''`).run(String(convId));
+}
+export const noteCrmEvent = () => db.prepare(`UPDATE crm_settings SET sc_last_event_at = ? WHERE id = 1`).run(new Date().toISOString());
 export function getDueLeads(nowIso) {
   return db.prepare(`SELECT conversation_id FROM leads WHERE crm_due <= ? ORDER BY crm_due LIMIT 50`).all(nowIso).map((r) => r.conversation_id);
 }
@@ -1111,6 +1123,8 @@ export function getCrmSettingsPublic() {
     qty_prices: s.qty_prices || '',
     default_source: s.default_source || 'messenger',
     sc_webhook_secret: s.sc_webhook_secret || '',
+    sc_last_event_at: s.sc_last_event_at || '',
+    notify_customer: !!s.notify_customer,
   };
 }
 
@@ -1118,6 +1132,7 @@ export function saveCrmSettings(fields = {}) {
   const cur = getCrmSettingsRaw();
   const enabled = fields.enabled !== undefined ? (fields.enabled ? 1 : 0) : cur.enabled;
   const autoCreate = fields.auto_create !== undefined ? (fields.auto_create ? 1 : 0) : cur.auto_create;
+  const notify = fields.notify_customer !== undefined ? (fields.notify_customer ? 1 : 0) : cur.notify_customer;
   const apiUrl = fields.api_url !== undefined ? (String(fields.api_url).trim() || cur.api_url) : cur.api_url;
   const storeId = fields.store_id !== undefined ? String(fields.store_id).trim() : cur.store_id;
   const authHeader = fields.auth_header !== undefined ? (String(fields.auth_header).trim() || 'Authorization') : cur.auth_header;
@@ -1133,11 +1148,11 @@ export function saveCrmSettings(fields = {}) {
   db.prepare(`
     UPDATE crm_settings
     SET enabled = ?, auto_create = ?, api_url = ?, store_id = ?, auth_header = ?, api_key = ?,
-        product_code = ?, product_name = ?, unit_price = ?, qty_prices = ?, default_source = ?, updated_at = ?
+        product_code = ?, product_name = ?, unit_price = ?, qty_prices = ?, default_source = ?, notify_customer = ?, updated_at = ?
     WHERE id = 1
   `).run(
     enabled, autoCreate, apiUrl, storeId, authHeader, apiKey,
-    productCode, productName, unitPrice, qtyPrices, defaultSource, new Date().toISOString()
+    productCode, productName, unitPrice, qtyPrices, defaultSource, notify, new Date().toISOString()
   );
   return getCrmSettingsPublic();
 }
@@ -1499,7 +1514,7 @@ export const confirmOpenOrder = db.transaction((convId, { delivery, total, lead_
   db.prepare(`
     UPDATE leads SET customer_name = ?, phone = ?, address = ?, note = ?, status = 'new', qty = ?, size = ?, color = ?,
       unit_price = NULL, crm_status = NULL, crm_amount = NULL,
-      crm_early = 0, crm_due = NULL, crm_tries = 0, crm_error = NULL,
+      crm_early = 0, crm_due = NULL, crm_tries = 0, crm_error = NULL, crm_event_at = NULL,
       prev_order_ids = CASE WHEN COALESCE(order_id, '') <> '' AND NOT ? THEN COALESCE(prev_order_ids, ',') || order_id || ',' ELSE prev_order_ids END,
       order_id = CASE WHEN ? THEN order_id END, updated_at = ?
     WHERE conversation_id = ?

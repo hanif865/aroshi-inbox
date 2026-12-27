@@ -71,7 +71,7 @@ import {
   saveTiktokApp,
   upsertConversation,
 } from './db.js';
-import { orderNumber, orderTotals } from './catalog.js';
+import { orderNumber, orderStage, orderTotals } from './catalog.js';
 import { isTap } from './flow.js';
 import { authorizeUrl, connectAccount, handleTiktokEvent, sendTiktokMedia, sendTiktokText, validTiktokSignature } from './tiktok.js';
 import { startBackups } from './backup.js';
@@ -540,14 +540,17 @@ app.post('/api/webhook/referral', (req, res) => {
 });
 
 // ---- SafeCommerce order-status webhook (post-purchase follow-up) ----
-// Point the SafeCommerce events webhook here. Secret via X-Webhook-Secret header or ?secret.
+// Point the SafeCommerce events webhook here. It signs the body with the secret (X-Signature);
+// the secret itself in X-Webhook-Secret or ?secret works too.
 app.post('/api/webhook/safecommerce', (req, res) => {
   const secret = (getCrmSettingsRaw().sc_webhook_secret || '').trim();
   const supplied = String(req.headers['x-webhook-secret'] || req.query.secret || '').trim();
-  if (!sameSecret(supplied, secret)) {
+  const signature = String(req.headers['x-signature'] || '').replace(/^sha256=/, '');
+  const signed = secret && sameSecret(signature, crypto.createHmac('sha256', secret).update(req.rawBody || '').digest('hex'));
+  if (!signed && !sameSecret(supplied, secret)) {
     return res.status(401).json({ error: 'invalid webhook secret' });
   }
-  // Acknowledge immediately, then process (sends a Messenger message).
+  // Acknowledge immediately, then process.
   res.json({ ok: true });
   handleSafeCommerceEvent(req.body || {})
     .then((r) => { if (r && r.matched) console.log('[crm] sc-event handled:', JSON.stringify(r)); })
@@ -1097,7 +1100,7 @@ app.get('/api/export/conversations.json', needAdmin, async (req, res) => {
 
 // ---- orders / leads ----
 app.get('/api/leads', needAuth, (req, res) => {
-  res.json(getLeads(req.query.status, req.query.page));
+  res.json(getLeads(req.query.status, req.query.page).map((l) => ({ ...l, crm_stage: orderStage(l.crm_status) })));
 });
 
 app.patch('/api/leads/:id', needAuth, (req, res) => {

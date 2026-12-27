@@ -2810,3 +2810,5 @@ html[data-theme="dark"] .pill.due { background: #3a2a0c; color: #ffd488; border-
   .staff-top > .ghost { margin-left: auto; }
   .staff-form .ai-grid-2 { grid-template-columns: minmax(0, 1fr); }
 }
+html[data-theme="dark"] .ref-box { background: var(--line-soft); color: var(--text); }
+.ref-box code { overflow-wrap: anywhere; }
