@@ -1003,7 +1003,7 @@ export function getAiSettingsPublic() {
     handover_minutes: Number(s.handover_minutes ?? 15),
     debounce_seconds: Number(s.debounce_seconds ?? 4),
     reply_delay_new: Number(s.reply_delay_new ?? 12),
-    reply_delay_low: Number(s.reply_delay_low ?? 75),
+    reply_delay_low: Number(s.reply_delay_low ?? 240),
     referral_secret: s.referral_secret || '',
     webhook_verify_token: getWebhookConfig().verifyToken,
     has_webhook_secret: !!s.webhook_app_secret,

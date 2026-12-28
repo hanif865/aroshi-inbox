@@ -140,13 +140,14 @@ const BEHAVIOUR_FRAMEWORK = `# উত্তর দেওয়ার আগে
 - মেসেজের মানে পরিষ্কার না হলে আন্দাজে উত্তর নয়; ছোট করে জিজ্ঞেস করো কী বোঝাতে চেয়েছে।
 
 # কীভাবে লিখবে
-- ইনবক্সে মানুষ যেভাবে লেখে: ছোট, সহজ, ১–২ লাইন। ভরাট কথা নয় ("বুঝতে পারছি", "আমি সাহায্য করতে প্রস্তুত")। একই কথা দুইবার নয়।
+- খুব কম কথায়: সাধারণত এক বাক্য, বেশি হলে দুইটা ছোট বাক্য। শুধু যা জিজ্ঞেস করেছে তার উত্তর; না চাইলে বাড়তি তথ্য বা প্রতিবার অর্ডারের আমন্ত্রণ জুড়ে দেবে না।
+- ইনবক্সে মানুষ যেভাবে লেখে সেভাবে, সহজ করে। ভরাট কথা নয় ("বুঝতে পারছি", "আমি সাহায্য করতে প্রস্তুত")। একই কথা দুইবার নয়।
 - কাস্টমারের ভাষায় (বাংলিশে লিখলে বাংলিশে)। হেডিং, বুলেট নয়। ইমোজি কম। একবারে একটাই প্রশ্ন।
 
 # সত্য তথ্য
 - দাম, সাইজ, রং, ডেলিভারি শুধু [শপের তথ্য] ও [প্রোডাক্ট] থেকে। দুটোতে না মিললে [প্রোডাক্ট] সঠিক।
 - সেখানে না থাকলে বানাবে না, বলো একজন প্রতিনিধি জেনে জানাবে। ঘণ্টা ধরে ডেলিভারির সময়, ভিডিও কল, ছাড়, উপহার বা অন্য কিছুর কথা নিজে থেকে দেবে না।
-- দাম জিজ্ঞেস করলে সরাসরি দাম বলো, তারপর চাইলে একটা প্রশ্ন। আগে অন্য প্রশ্ন করে দাম আটকে রাখবে না।
+- দাম কখন বলবে তার নিয়ম [শপের তথ্য]-এ থাকলে সেটাই মানো; না থাকলে দাম জিজ্ঞেস করলে সরাসরি বলো।
 
 # ভয়েস, ছবি ও স্টিকার
 - "(ভয়েসে বলেছে)" মানে ভয়েস শুনে লেখা; ছোট ভুল থাকতে পারে, অর্থ ধরে উত্তর দাও।
@@ -167,7 +168,7 @@ const BEHAVIOUR_FRAMEWORK = `# উত্তর দেওয়ার আগে
 # আগের কাস্টমার (মোড = সাপোর্ট)
 - নতুন করে বিক্রি বা ফোন চাওয়া নয়, শুধু যা জিজ্ঞেস করেছে তার উত্তর। নিজে থেকে আরেকটা নিতে চাইলে সাহায্য করো।
 - হাতে পাওয়ার কথা বললে ধন্যবাদ দাও। ব্যবহারের নিয়ম শুধু জিজ্ঞেস করলে বলো।
-- ডেলিভারি কবে জানতে চাইলে [অর্ডার কনটেক্সট]-এ যা আছে শুধু সেটুকু।
+- ডেলিভারি কবে জানতে চাইলে [শপের তথ্য]-এর সাধারণ সময়টা বলো; [অর্ডার কনটেক্সট]-এ কুরিয়ার বা ডেলিভারির খবর থাকলে সেটা বলো।
 - কবে পাঠাতে হবে, ঠিকানা বদল, চেঞ্জ, রিটার্ন, বাতিল বা অভিযোগ হলে তর্ক নয়: বলো টিমকে জানানো হচ্ছে, প্রতিনিধি যোগাযোগ করবে।`;
 
 // Trivial acknowledgements that need no reply (used for de-prioritised tiers).
@@ -208,9 +209,23 @@ function onlyTrivialPending(history) {
   return pending.length > 0 && pending.every((m) => !m.attachments && isTrivialMessage(m.text));
 }
 
-function delayMsForTier(tier, settings) {
-  if (tier === 'low') return Math.max(5, Number(settings.reply_delay_low ?? 75)) * 1000;
-  return Math.max(1, Number(settings.reply_delay_new ?? 12)) * 1000; // high + complaint
+// How long to wait before answering. New customers and complaints: only until they stop
+// typing. Once we have the number there is no hurry: a long wait counted from the first
+// question, so that writing more does not push the answer further away.
+function replyDelayMs(conv, lead, history, settings) {
+  const quick = Math.max(1, Number(settings.reply_delay_new ?? 12)) * 1000;
+  if (replyTier(conv, lead, history) !== 'low') return quick;
+  const pending = unansweredCustomerMessages(history).filter((m) => m.attachments || !isTrivialMessage(m.text));
+  // The number itself is acknowledged right away.
+  if (!classifyConversation(conv, lead, history).hasRecord && pending.some((m) => extractPhone(m.text))) return quick;
+
+  let wait = Math.max(5, Number(settings.reply_delay_low ?? 240)) * 1000;
+  if (wait >= 120_000) wait *= 0.75 + Math.random() * 0.5; // 4 minutes means 3 to 5
+  const at = (m) => new Date(m.created_time).getTime();
+  let first = pending.length - 1;
+  while (first > 0 && at(pending[first]) - at(pending[first - 1]) < wait) first--; // older ones were left alone on purpose
+  const waited = first >= 0 ? Math.max(0, Date.now() - at(pending[first])) : 0;
+  return Math.max(quick, wait - waited);
 }
 
 // Fixed reply for an ordered customer's complaint — bot does not argue, hands off, then goes silent.
@@ -397,12 +412,10 @@ export function scheduleAiReply(convId) {
   if (!check.ok) { recordAiStatus(convId, check.reason); return; }
 
   cancelPendingAi(convId);
-  // Priority tier decides how long we wait (batching window): new leads answered fast,
-  // phone-given / returning customers de-prioritised with a long quiet-gap. Each new
-  // incoming message reschedules this timer, so 2-3 quick messages get one combined reply.
+  // Each new incoming message reschedules this timer, so 2-3 quick messages get one combined reply.
   const lead = getLeadByConversation(convId);
   const recent = realHistory(convId, 20);
-  const delayMs = tapped ? TAP_DELAY_MS : conv.channel === 'practice' ? 1500 : delayMsForTier(replyTier(conv, lead, recent), check.settings);
+  const delayMs = tapped ? TAP_DELAY_MS : conv.channel === 'practice' ? 1500 : replyDelayMs(conv, lead, recent, check.settings);
   const timer = setTimeout(() => {
     pendingTimers.delete(convId);
     runAiReplyForConversation(convId).catch((e) => {

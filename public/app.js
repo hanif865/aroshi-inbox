@@ -937,7 +937,7 @@ function populateAiForm() {
   $('#ai-openai-hint').textContent = s.has_openai_key ? `(বর্তমান: ${s.openai_key_hint})` : '(সেট করা নেই)';
   $('#ai-handover').value = String(s.handover_minutes ?? 15);
   $('#ai-reply-new').value = String(s.reply_delay_new ?? 12);
-  $('#ai-reply-low').value = String(s.reply_delay_low ?? 75);
+  $('#ai-reply-low').value = String(s.reply_delay_low ?? 240);
   $('#ai-prompt').value = s.system_prompt || '';
 
   const refUrl = `${location.origin}/api/webhook/referral`;

@@ -36,7 +36,7 @@ globalThis.fetch = async (url, opt = {}) => {
 };
 
 const db = await import('../src/db.js');
-await import('../src/ai.js');
+const { cancelPendingAi, scheduleAiReply } = await import('../src/ai.js');
 const { storeMessages } = await import('../src/poller.js');
 
 const LIKE = { mime_type: 'image/png', name: 'sticker-369239263222822', image_data: { url: 'https://scontent.xx.fbcdn.net/like.png', render_as_sticker: true, sticker_id: 369239263222822 } };
@@ -144,4 +144,63 @@ test('when the bot says the team is told, the team is told', async () => {
   plain = '১ পিস ৩৫০৳, নম্বর দিলে প্রতিনিধি কল করে অর্ডার কনফার্ম করবেন।';
   await says('n2', 'দাম কত');
   assert.equal(notes('n2').length, 0, 'an ordinary sales answer needs nobody');
+});
+
+// Fake clock for the waiting: what matters is when the answer is planned for.
+function plannedWaits() {
+  const real = globalThis.setTimeout;
+  const waits = [];
+  globalThis.setTimeout = (fn, ms, ...a) => { waits.push(ms); return real(fn, ms, ...a); };
+  return { waits, stop: () => { globalThis.setTimeout = real; } };
+}
+const put = (conv, text, agoSec = 0, from_page = 0) => db.insertMessageIfNew({ mid: 'p' + ++n, conversation_id: conv, page_id: PAGE, from_page, sender_type: from_page ? 'bot' : 'customer', text, created_time: new Date(Date.now() - agoSec * 1000).toISOString() });
+const wait = (conv) => { const c = plannedWaits(); try { scheduleAiReply(conv); } finally { c.stop(); cancelPendingAi(conv); } return c.waits[0] / 1000; };
+
+test('after the phone number the bot takes 3 to 5 minutes, but the number itself is answered at once', () => {
+  db.saveAiSettings({ reply_delay_new: 12, reply_delay_low: 240 });
+  try {
+    thread('t1', { phone: '01712345678' });
+    put('t1', '01712345678');
+    assert.equal(wait('t1'), 12);
+    put('t1', 'ধন্যবাদ, প্রতিনিধি কল করবেন', 0, 1);
+    put('t1', 'কবে পাবো?');
+    const all = Array.from({ length: 40 }, () => wait('t1'));
+    assert.ok(Math.min(...all) >= 179 && Math.max(...all) <= 300, `${Math.min(...all)}–${Math.max(...all)}`);
+    assert.ok(new Set(all.map(Math.round)).size > 5, 'not the same every time');
+  } finally { db.saveAiSettings({ reply_delay_new: 1, reply_delay_low: 1 }); }
+});
+
+test('the wait counts from the first question, however much the customer adds', () => {
+  db.saveAiSettings({ reply_delay_new: 12, reply_delay_low: 240 });
+  try {
+    thread('t2', { phone: '01712345678' });
+    put('t2', 'ধন্যবাদ', 400, 1);
+    put('t2', 'কবে পাবো?', 170);
+    put('t2', 'আর রং কোনটা?', 0);
+    const w = wait('t2');
+    assert.ok(w >= 12 && w <= 131, String(w));
+    thread('t3', { phone: '01712345678' });
+    put('t3', 'কবে পাবো?', 900);
+    assert.equal(wait('t3'), 12);
+  } finally { db.saveAiSettings({ reply_delay_new: 1, reply_delay_low: 1 }); }
+});
+
+test('someone who is hurt never waits, number or not', () => {
+  db.saveAiSettings({ reply_delay_new: 12, reply_delay_low: 240 });
+  try {
+    thread('t4', BOUGHT);
+    put('t4', 'পরার পর পেট ব্যথা করছে');
+    assert.equal(wait('t4'), 12);
+  } finally { db.saveAiSettings({ reply_delay_new: 1, reply_delay_low: 1 }); }
+});
+
+test('an old "ok" that needed no answer does not use up the wait', () => {
+  db.saveAiSettings({ reply_delay_new: 12, reply_delay_low: 240 });
+  try {
+    thread('t5', { phone: '01712345678' });
+    put('t5', 'কালকে জানাবো', 90_000); // left without an answer yesterday
+    put('t5', 'ok', 100);
+    put('t5', 'কবে পাবো?');
+    assert.ok(wait('t5') >= 179);
+  } finally { db.saveAiSettings({ reply_delay_new: 1, reply_delay_low: 1 }); }
 });
