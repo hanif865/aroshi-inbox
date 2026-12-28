@@ -135,19 +135,19 @@ function shouldAiReply(conv, { tapped = false } = {}) {
 // even if the editable shop note is blank or changed. The editable note (DB
 // settings.system_prompt) only carries shop FACTS (products, prices, delivery).
 const BEHAVIOUR_FRAMEWORK = `# উত্তর দেওয়ার আগে
-- আগের কথোপকথন আর [অর্ডার কনটেক্সট] পড়ো। কাস্টমার শেষ মেসেজে যা জিজ্ঞেস করেছে বা বলেছে, আগে ঠিক সেটার উত্তর দাও।
+- আগের কথোপকথন আর [অর্ডার কনটেক্সট] পড়ো। আমাদের শেষ উত্তরের পর কাস্টমার যা যা জিজ্ঞেস করেছে বা বলেছে, সবগুলোর উত্তর দাও, একটাও বাদ নয়।
 - যা আগে জানা হয়ে গেছে (নাম, ফোন, ঠিকানা, পরিমাণ, সাইজ) তা আবার চাইবে না। ঠিকানা বা নাম পেলে মেনে নাও, "কনফার্ম করুন" বলে ফেরত চাইবে না।
 - মেসেজের মানে পরিষ্কার না হলে আন্দাজে উত্তর নয়; ছোট করে জিজ্ঞেস করো কী বোঝাতে চেয়েছে।
 
 # কীভাবে লিখবে
-- খুব কম কথায়: সাধারণত এক বাক্য, বেশি হলে দুইটা ছোট বাক্য। শুধু যা জিজ্ঞেস করেছে তার উত্তর; না চাইলে বাড়তি তথ্য বা প্রতিবার অর্ডারের আমন্ত্রণ জুড়ে দেবে না।
+- খুব কম কথায়: সাধারণত এক বাক্য, বেশি হলে দুইটা ছোট বাক্য। কয়েকটা প্রশ্ন থাকলে প্রতিটার জন্য কয়েকটা শব্দ বা একটা ছোট বাক্য। শুধু যা জিজ্ঞেস করেছে তার উত্তর; না চাইলে বাড়তি তথ্য বা প্রতিবার অর্ডারের আমন্ত্রণ জুড়ে দেবে না।
 - ইনবক্সে মানুষ যেভাবে লেখে সেভাবে, সহজ করে। ভরাট কথা নয় ("বুঝতে পারছি", "আমি সাহায্য করতে প্রস্তুত")। একই কথা দুইবার নয়।
 - কাস্টমারের ভাষায় (বাংলিশে লিখলে বাংলিশে)। হেডিং, বুলেট নয়। ইমোজি কম। একবারে একটাই প্রশ্ন।
 
 # সত্য তথ্য
 - দাম, সাইজ, রং, ডেলিভারি শুধু [শপের তথ্য] ও [প্রোডাক্ট] থেকে। দুটোতে না মিললে [প্রোডাক্ট] সঠিক।
 - সেখানে না থাকলে বানাবে না, বলো একজন প্রতিনিধি জেনে জানাবে। ঘণ্টা ধরে ডেলিভারির সময়, ভিডিও কল, ছাড়, উপহার বা অন্য কিছুর কথা নিজে থেকে দেবে না।
-- দাম কখন বলবে তার নিয়ম [শপের তথ্য]-এ থাকলে সেটাই মানো; না থাকলে দাম জিজ্ঞেস করলে সরাসরি বলো।
+- দাম কখন বলবে তার নিয়ম [শপের তথ্য]-এ থাকলে সেটাই মানো; না থাকলে দাম জিজ্ঞেস করলে সরাসরি বলো। নিয়মে দাম তখনই বলা না গেলেও বাকি প্রশ্নগুলোর উত্তর আগে দাও।
 
 # ভয়েস, ছবি ও স্টিকার
 - "(ভয়েসে বলেছে)" মানে ভয়েস শুনে লেখা; ছোট ভুল থাকতে পারে, অর্থ ধরে উত্তর দাও।
@@ -373,7 +373,8 @@ function takeMedia(text, products) {
   const left = text.normalize('NFC')
     .replace(MEDIA_MARK, (mark) => { add(mark); return ''; })
     .replace(new RegExp('(\\s*:)?\\s*' + PICTURE_LINK.source, 'giu'), (all, colon) => (add('') ? (colon ? '।' : '') : all))
-    .replace(/[ \t]{2,}/g, ' ').trim();
+    .replace(/[ \t]{2,}/g, ' ').trim()
+    .replace(/\s*[:—–-]+$/u, (end) => (media.length ? '' : end)); // "Color Black ar Skin:" was leading up to the mark
   return { text: /[\p{L}\p{N}]/u.test(left) ? left : media.length ? 'এই যে, দেখুন।' : left, media };
 }
 
@@ -539,6 +540,14 @@ export async function draftReply(conv, ai, products) {
   return classicReply({ conv, ai, lead, history }).then((r) => r.text);
 }
 
+// The welcome Facebook sends by itself ("আসসালামু আলাইকুম, Rina!") is not an answer to anything.
+const WELCOME_RE = /^(?:আসসালামু আলাইকুম|হাই|hi|hello)[,\s][^\n?!]{0,60}!(?:\s*(?:please let us know|আমরা আপনাকে)[^\n]*)?$/iu;
+function openQuestions(history) {
+  const open = unansweredCustomerMessages(history.filter((m) => !m.from_page || !WELCOME_RE.test((m.text || '').trim())));
+  return new Set(open.filter((m) => m.attachments || !isTrivialMessage(m.text)).map((m) => (m.text || '').trim() || m.mid)).size;
+}
+const answerAll = (n) => (n > 1 ? `\n\n[উত্তর বাকি]\nকাস্টমারের ${n}টা মেসেজের উত্তর এখনো দেওয়া হয়নি। শুধু শেষেরটা নয়: সবগুলো মেসেজের প্রতিটা প্রশ্নের উত্তর এই এক মেসেজেই দাও, ছোট করে।` : '');
+
 async function classicReply({ conv, ai, lead, history }) {
   const products = productsForPage(conv.page_id);
   const catalogue = priceNote(products, shopForPage(conv.page_id));
@@ -546,7 +555,7 @@ async function classicReply({ conv, ai, lead, history }) {
     provider: ai.provider,
     apiKey: ai.apiKey,
     model: ai.model,
-    systemPrompt: buildSystemInstruction(ai.systemPrompt, conv, buildOrderContext(conv, lead, history), products),
+    systemPrompt: buildSystemInstruction(ai.systemPrompt, conv, buildOrderContext(conv, lead, history), products) + answerAll(openQuestions(history)),
     messages: chatMessagesOf(history, products),
     guards: {
       ...guardsFor(history),

@@ -223,10 +223,10 @@ async function withPhotos(run) {
 
 test('asked for a picture, the bot sends the pictures themselves', () => withPhotos(async () => {
   thread('p1');
-  plain = `এই যে আপু। [ছবি P${belt.id}]`;
+  plain = `এই যে আপু: [ছবি P${belt.id}]`;
   await says('p1', 'Belt er pic den');
   assert.match(replies[0].messages[0].content, /\[ছবি P\d+\]/, 'the model knows how to ask for them');
-  assert.deepEqual(sent, ['এই যে আপু।', '📷 aa11.jpg', '📷 bb22.jpg']);
+  assert.deepEqual(sent, ['এই যে আপু', '📷 aa11.jpg', '📷 bb22.jpg']);
 }));
 
 test('one colour asked, one picture sent', () => withPhotos(async () => {
@@ -263,4 +263,34 @@ test('a product without pictures keeps the shop note\'s address, and shows no ma
   plain = 'এই যে: ' + LINK + ' [ছবি P1]';
   await says('p6', 'pic den');
   assert.deepEqual(sent, ['এই যে: ' + LINK]);
+});
+
+// Tapping Facebook's ready-made questions sends several at once; only the last used to be answered.
+const openCount = () => ((replies.at(-1).messages[0].content.match(/\[উত্তর বাকি\][^\d]*(\d+)টা/) || [])[1]);
+const fromPage = (conv, text) => storeMessages(PAGE, conv, [{ id: 'p' + ++n, from: { id: PAGE }, message: text, created_time: new Date().toISOString() }], {});
+
+test('several questions at once: the model is told how many are open', async () => {
+  db.saveShopSettings({ agent_mode: 'off' });
+  thread('q1');
+  storeMessages(PAGE, 'q1', ['বেল্টটি কী কী সাইজে পাওয়া যায়?', 'কতদিন ব্যবহার করতে হবে?', 'ok'].map((message) => ({ id: 'c' + ++n, from: { id: 'u_q1' }, message, created_time: new Date().toISOString() })), {});
+  await says('q1', 'প্রতিদিন কত ঘণ্টা ব্যবহার করতে হবে?');
+  assert.equal(replies.length, 1);
+  assert.equal(openCount(), '3');
+  await says('q1', 'ধন্যবাদ, দাম কত?');
+  assert.equal(openCount(), undefined, 'one question is just answered');
+});
+
+test('the same question sent again is one question', async () => {
+  thread('q2');
+  storeMessages(PAGE, 'q2', [{ id: 'c' + ++n, from: { id: 'u_q2' }, message: 'সাইজ কি কি?', created_time: new Date().toISOString() }], {});
+  await says('q2', 'সাইজ কি কি?');
+  assert.equal(openCount(), undefined);
+});
+
+test("Facebook's automatic welcome answers nothing, what staff write does", async () => {
+  thread('q3');
+  storeMessages(PAGE, 'q3', [{ id: 'c' + ++n, from: { id: 'u_q3' }, message: 'সাইজ কি কি?', created_time: new Date().toISOString() }], {});
+  fromPage('q3', 'আসসালামু আলাইকুম, Rina!');
+  await says('q3', 'কত ঘণ্টা পরব?');
+  assert.equal(openCount(), '2');
 });
