@@ -339,13 +339,51 @@ function buildOrderContext(conv, lead, history) {
   return lines.join('\n');
 }
 
+// ---- pictures in an ordinary answer ----
+// The model marks where the customer wants to see the product; the pictures kept with the product
+// go out as pictures. A web address of a picture, which a shop note may ask for, counts the same.
+const MEDIA_MARK = /\[[^\]]*(?:ছবি|ভিডিও)[^\]]*\]/gu;
+const PICTURE_LINK = /https?:\/\/\S+\.(?:jpe?g|png|webp)(?:\?\S*)?/giu;
+const isVideo = (f) => f.endsWith('.mp4');
+
+function photoGuide(products) {
+  const lines = products.filter((p) => p.files.length).map((p) => {
+    const colors = [...new Set(p.files.map((f) => p.photo_colors[f]).filter(Boolean))];
+    const ref = productRef(p);
+    return [
+      p.files.some((f) => !isVideo(f)) && `${p.name}: [ছবি ${ref}]${colors.length > 1 ? `, শুধু একটা রং চাইলে ${colors.map((c) => `[ছবি ${ref} ${c}]`).join(' বা ')}` : ''}`,
+      p.files.some(isVideo) && `${p.name}-এর ভিডিও: [ভিডিও ${ref}]`,
+    ].filter(Boolean).join('\n');
+  });
+  return lines.length ? `\n[পণ্যের ছবি]\nকাস্টমার পণ্যের ছবি দেখতে চাইলে ছোট উত্তরের শেষে নিচের চিহ্নটা হুবহু লেখো, আসল ছবি নিজে থেকে চ্যাটে চলে যাবে। ছবির লিংক কখনো লিখবে না। ছবি না চাইলে চিহ্ন লিখবে না।\n${lines.join('\n')}` : '';
+}
+
+function takeMedia(text, products) {
+  const media = [];
+  const add = (mark) => {
+    const wants = /ভিডিও/u.test(mark) ? isVideo : (f) => !isVideo(f);
+    const having = products.filter((p) => p.files.some(wants));
+    const product = having.find((p) => new RegExp(`${productRef(p)}(?!\\d)`).test(mark)) || having[0];
+    if (!product) return false;
+    const files = product.files.filter(wants);
+    const colored = files.filter((f) => product.photo_colors[f] && mark.includes(product.photo_colors[f]));
+    for (const file of (colored.length ? colored : files).slice(0, 4)) if (!media.some((m) => m.file === file)) media.push({ file, product });
+    return true;
+  };
+  const left = text.normalize('NFC')
+    .replace(MEDIA_MARK, (mark) => { add(mark); return ''; })
+    .replace(new RegExp('(\\s*:)?\\s*' + PICTURE_LINK.source, 'giu'), (all, colon) => (add('') ? (colon ? '।' : '') : all))
+    .replace(/[ \t]{2,}/g, ' ').trim();
+  return { text: /[\p{L}\p{N}]/u.test(left) ? left : media.length ? 'এই যে, দেখুন।' : left, media };
+}
+
 function buildSystemInstruction(basePrompt, conv, orderCtxText, products = []) {
   const lines = [personaText(shopForPage(conv && conv.page_id).shop_name), BEHAVIOUR_FRAMEWORK];
 
   const note = (basePrompt || '').trim();
   if (note) lines.push('\n' + (note.startsWith('[') ? note : '[শপের তথ্য]\n' + note));
 
-  if (products.length) lines.push('\n[প্রোডাক্ট]\n' + factsText(products));
+  if (products.length) lines.push('\n[প্রোডাক্ট]\n' + factsText(products), photoGuide(products));
 
   if (conv) {
     const ctx = [];
@@ -385,7 +423,8 @@ export async function testAiReply({ message, provider, model, channel_id, system
     systemPrompt: sys,
     messages: [{ role: 'user', content: String(message || 'আসসালামু আলাইকুম, দাম কত?') }],
   });
-  return { provider: prov, model: mod, reply };
+  const { text, media } = takeMedia(reply, channel_id ? productsForPage(channel_id) : []);
+  return { provider: prov, model: mod, reply: media.length ? `${text}\n📷 সাথে ${media.length}টা ছবি/ভিডিও যাবে` : text };
 }
 
 export function scheduleAiReply(convId) {
@@ -518,7 +557,8 @@ async function classicReply({ conv, ai, lead, history }) {
       },
     },
   });
-  return { text: firstName(conv.customer_name) ? addressOnce(text, getPageTexts(conv.id)) : withoutAddress(text), priceUnsure };
+  const said = takeMedia(text, products);
+  return { text: firstName(conv.customer_name) ? addressOnce(said.text, getPageTexts(conv.id)) : withoutAddress(said.text), media: said.media, priceUnsure };
 }
 
 function chatMessagesOf(history, products = []) {
@@ -781,7 +821,7 @@ async function runAiReplyForConversation(convId) {
 
     showTyping(conv);
     recordAiStatus(convId, 'generating');
-    const { text: replyText, priceUnsure } = await classicReply({ conv, ai: check, lead, history });
+    const { text: replyText, media, priceUnsure } = await classicReply({ conv, ai: check, lead, history });
 
     // Re-check all switches right before sending in case staff paused AI or replied while AI was generating
     const freshConv = getConversation(convId);
@@ -793,6 +833,13 @@ async function runAiReplyForConversation(convId) {
     if (pendingTimers.has(convId) || rerun.has(convId)) { recordAiStatus(convId, 'waiting'); return; }
 
     await sendText(freshConv, replyText);
+    answered.set(convId, read); // the pictures below must not make a second answer
+    try {
+      for (const { file, product } of media) await sendFile(freshConv, file, { product });
+    } catch (e) {
+      console.error(`[ai:${convId}] photo send failed:`, e.message);
+      noteForTeam(freshConv, `⚠️ কাস্টমার ছবি চেয়েছেন, ছবি পাঠানো যায়নি (${e.message})`);
+    }
     if (TOLD_TEAM_RE.test(replyText.normalize('NFC')) || (tier === 'low' && WILL_CONTACT_RE.test(replyText.normalize('NFC')))) {
       const asked = pending.map((m) => m.text || '').filter(Boolean).join(' / ').slice(0, 300);
       noteForTeam(freshConv, '📌 বট বলেছে টিমকে জানাবে। কাস্টমারের কথা: ' + asked);

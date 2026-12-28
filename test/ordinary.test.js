@@ -15,7 +15,7 @@ const MP4 = Buffer.from('\0\0\0\x18ftypisom0000', 'latin1');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const sent = []; const replies = []; const looks = []; const fetched = [];
-let look; let voice; let plain = ''; let voiceFails; let n = 0;
+let look; let voice; let plain = ''; let voiceFails; let photoFails; let n = 0;
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
 const AGENT = { reply: 'জি', call_as: 'unknown', show_products: [], media: 'none', media_product: '', ask: 'none', ask_product: '', action: 'none', team_note: '', order: { items: [], name: '', phone: '', address: '', zone: 'unknown', note: '' } };
 globalThis.fetch = async (url, opt = {}) => {
@@ -30,6 +30,11 @@ globalThis.fetch = async (url, opt = {}) => {
     return json({ choices: [{ message: { content } }] });
   }
   if (!opt.body) { fetched.push(u); return new Response(u.includes('voice') ? MP4 : JPG); }
+  if (opt.body instanceof FormData) {
+    if (photoFails) return json({ error: { message: 'down' } }, 500);
+    sent.push('📷 ' + opt.body.get('filedata').name);
+    return json({ message_id: 'm' + ++n });
+  }
   const body = JSON.parse(opt.body);
   if (body.message) sent.push(body.message.text);
   return json({ message_id: 'm' + ++n });
@@ -69,7 +74,7 @@ before(() => {
   db.saveShopSettings({ delivery_dhaka: '60', delivery_outside: '120', public_url: 'https://shop.example' });
   belt = db.saveProduct({ name: 'স্লিমিং বেল্ট', price: 350, sizes: 'M, L', colors: 'কালো' });
 });
-beforeEach(() => { plain = ''; look = {}; voice = ''; voiceFails = false; for (const l of [sent, replies, looks, fetched]) l.length = 0; });
+beforeEach(() => { plain = ''; look = {}; voice = ''; voiceFails = false; photoFails = false; for (const l of [sent, replies, looks, fetched]) l.length = 0; });
 after(() => setTimeout(() => process.exit(), 50));
 
 for (const mode of ['off', 'live']) {
@@ -203,4 +208,59 @@ test('an old "ok" that needed no answer does not use up the wait', () => {
     put('t5', 'কবে পাবো?');
     assert.ok(wait('t5') >= 179);
   } finally { db.saveAiSettings({ reply_delay_new: 1, reply_delay_low: 1 }); }
+});
+
+// "Belt er pic den" used to be answered with a long web address.
+const LINK = 'https://aroshishop.xyz/wp-content/uploads/2026/09/belt_studio.jpeg';
+async function withPhotos(run) {
+  db.saveShopSettings({ agent_mode: 'off' });
+  const files = ['aa11.jpg', 'bb22.jpg'];
+  fs.mkdirSync(path.join(dir, 'uploads', 'products'), { recursive: true });
+  for (const x of files) fs.writeFileSync(path.join(dir, 'uploads', 'products', x), JPG);
+  db.saveProduct({ ...belt, sizes: 'M, L', colors: 'ব্ল্যাক, স্কিন', files, photo_colors: { 'aa11.jpg': 'ব্ল্যাক', 'bb22.jpg': 'স্কিন' } });
+  try { await run(); } finally { db.saveProduct({ ...belt, sizes: 'M, L', colors: 'কালো', files: [], photo_colors: {} }); }
+}
+
+test('asked for a picture, the bot sends the pictures themselves', () => withPhotos(async () => {
+  thread('p1');
+  plain = `এই যে আপু। [ছবি P${belt.id}]`;
+  await says('p1', 'Belt er pic den');
+  assert.match(replies[0].messages[0].content, /\[ছবি P\d+\]/, 'the model knows how to ask for them');
+  assert.deepEqual(sent, ['এই যে আপু।', '📷 aa11.jpg', '📷 bb22.jpg']);
+}));
+
+test('one colour asked, one picture sent', () => withPhotos(async () => {
+  thread('p2');
+  plain = `[ছবি P${belt.id} স্কিন]`;
+  await says('p2', 'skin color ta dekhan');
+  assert.equal(sent.length, 2);
+  assert.ok(sent[0] && !/[[\]]/.test(sent[0]), 'never an empty message or a bare mark');
+  assert.equal(sent[1], '📷 bb22.jpg');
+}));
+
+test('a web address of a picture becomes the picture, whatever the shop note says', () => withPhotos(async () => {
+  thread('p3');
+  plain = 'এই ছবিতে দেখতে পারবেন: ' + LINK + ' রং আছে ব্ল্যাক ও স্কিন।';
+  await says('p3', 'Pic den ki ki color ace');
+  assert.deepEqual(sent, ['এই ছবিতে দেখতে পারবেন। রং আছে ব্ল্যাক ও স্কিন।', '📷 aa11.jpg', '📷 bb22.jpg']);
+}));
+
+test('an ordinary answer brings no pictures; a failed one is told to the team', () => withPhotos(async () => {
+  thread('p4');
+  plain = 'M ও L সাইজ আছে।';
+  await says('p4', 'size?');
+  assert.deepEqual(sent, ['M ও L সাইজ আছে।']);
+  thread('p5');
+  photoFails = true; plain = `এই যে। [ছবি P${belt.id}]`;
+  await says('p5', 'pic den');
+  assert.deepEqual(sent.slice(1), ['এই যে।']);
+  assert.match(notes('p5')[0].text, /ছবি/);
+}));
+
+test('a product without pictures keeps the shop note\'s address, and shows no mark', async () => {
+  db.saveShopSettings({ agent_mode: 'off' });
+  thread('p6');
+  plain = 'এই যে: ' + LINK + ' [ছবি P1]';
+  await says('p6', 'pic den');
+  assert.deepEqual(sent, ['এই যে: ' + LINK]);
 });
