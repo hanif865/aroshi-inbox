@@ -159,8 +159,10 @@ const BEHAVIOUR_FRAMEWORK = `# উত্তর দেওয়ার আগে
 - ব্যবহার করে ব্যথা, চুলকানি, শ্বাসকষ্ট বা যেকোনো অসুবিধার কথা বললে ব্যবহার চালিয়ে যেতে বলবে না, ধন্যবাদ বা বিক্রির কথাও নয়। বলো আপাতত ব্যবহার বন্ধ রাখতে, কষ্ট বেশি হলে ডাক্তার দেখাতে, আর একজন প্রতিনিধি যোগাযোগ করবে।
 - গর্ভবতী, সদ্য বাচ্চা হয়েছে, অপারেশন বা কোনো রোগ থাকলে নিজে পরামর্শ দেবে না: আগে ডাক্তারকে জিজ্ঞেস করতে বলো।
 - রোগ সারবে, চর্বি কমবেই বা কোনো ক্ষতি নেই, এমন নিশ্চয়তা নয়।
+- "ভালো হবে তো?", "কাজ করবে তো?" জিজ্ঞেস করলে শুধু "নিশ্চিত বলা যায় না" বলে থামবে না: আগে বলো নিয়মমতো ব্যবহার করলে তার সমস্যায় কী সাহায্য করে, তারপর ছোট করে একবার, ফল একেকজনের একেক রকম। এটা একবার বলা হয়ে গেলে আবার বলবে না।
 
 # নতুন কাস্টমার (মোড = নতুন বিক্রি)
+- "হ", "জি" মানে আমাদের আগের প্রশ্নের জবাব: সেই প্রশ্ন ধরে এগোও। কিছু জানার আছে কি না তার জবাব হলে জিজ্ঞেস করো কী জানতে চায়।
 - প্রশ্নের উত্তর দাও, তারপর নিতে চাইলে নাম, ফোন আর পূর্ণ ঠিকানা চাও। নিতে না চাইলে প্রতি উত্তরে ফোন চাইবে না।
 - "পরে জানাবো" বা "দাম বেশি" বললে সর্বোচ্চ একবার নরমভাবে সত্যি একটা কারণ দাও। স্পষ্ট "না" বললে থামো।
 - ফোন পেলে একবার বলো প্রতিনিধি কল করে অর্ডার কনফার্ম করবে।
@@ -187,9 +189,14 @@ export function realHistory(convId, limit) {
   });
 }
 
+// "হ" after "Do you have any questions?" is an answer, not a mere acknowledgement.
+const YES_RE = /^(?:হ|হা|হাঁ|হ্যা|হুম+|জি|জ্বি|জী|ji|jee|hm+|ha+|hae|y)(?:\s+(?:আপু|ভাই|ভাইয়া|apu|vai|bhai))?$/iu;
 function onlyTrivialPending(history) {
   const pending = unansweredCustomerMessages(history);
-  return pending.length > 0 && pending.every((m) => !m.attachments && isTrivialMessage(m.text));
+  if (!pending.length || !pending.every((m) => !m.attachments && isTrivialMessage(m.text))) return false;
+  const ours = history.findLast((m) => m.from_page);
+  return !(ours && /[?？]/.test(ours.text || '')
+    && pending.some((m) => YES_RE.test((m.text || '').normalize('NFC').replace(/[^\p{L}\p{M}\s]+/gu, ' ').trim())));
 }
 
 // How long to wait before answering. New customers and complaints: only until they stop
@@ -283,7 +290,8 @@ async function generateReplyWithGuards({ provider, apiKey, model, systemPrompt, 
   return usable ? { text: usable, priceUnsure: false } : { text: PRICE_UNSURE, priceUnsure: true };
 }
 
-// Maps a CRM order status to a short Bengali phrase the bot can speak from.
+// Maps a CRM order status to a short Bengali phrase the bot can speak from. The CRM's own
+// word is never passed on: the bot once told a customer their order was "on-hold".
 function crmStatusText(raw) {
   const s = String(raw || '').toLowerCase();
   if (!s) return '';
@@ -294,7 +302,9 @@ function crmStatusText(raw) {
     shipped: 'অর্ডার কুরিয়ারে পাঠানো হয়েছে, পথে আছে।',
     confirmed: 'অর্ডার কনফার্ম হয়েছে, প্যাকিং/প্রসেসিং চলছে।',
     placed: 'অর্ডার সিস্টেমে নেওয়া হয়েছে, প্রসেসিং চলছে।',
-  }[orderStage(raw)] || 'অর্ডার স্ট্যাটাস: ' + raw;
+  }[orderStage(raw)] || (/hold/.test(s)
+    ? 'অর্ডারটা নেওয়া হয়েছে, এখনো কনফার্ম হয়নি; প্রতিনিধি কল করে কনফার্ম করবেন।'
+    : 'অর্ডারটা নেওয়া আছে; এখন কোন অবস্থায় আছে তা প্রতিনিধি জানাবেন।');
 }
 
 // Decides sales vs support mode from the lead/order record + the latest customer message.

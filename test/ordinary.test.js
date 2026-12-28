@@ -294,3 +294,35 @@ test("Facebook's automatic welcome answers nothing, what staff write does", asyn
   await says('q3', 'কত ঘণ্টা পরব?');
   assert.equal(openCount(), '2');
 });
+
+// "আপনার অর্ডারটি এখনো on-hold আছে" reached a customer on 28 December 2026.
+test("the CRM's own words for an order never reach the model", async () => {
+  db.saveShopSettings({ agent_mode: 'off' });
+  for (const [id, stage, expected] of [['s1', 'on-hold', /এখনো কনফার্ম হয়নি/], ['s2', 'agent_review', /প্রতিনিধি জানাবেন/], ['s3', 'in_transit', /কুরিয়ারে/]]) {
+    thread(id, { phone: '01712345678' });
+    db.setLeadCrmResult(id, { order_id: 'o_' + id, crm_status: stage });
+    await says(id, 'আসতে কয়দিন লাগবে?');
+    await sleep(REPEAT);
+    const prompt = replies.at(-1).messages[0].content;
+    assert.match(prompt, expected, stage);
+    assert.ok(!prompt.includes(stage), stage);
+  }
+});
+
+test('"হ" to our question is an answer, "ok" is not', async () => {
+  db.saveShopSettings({ agent_mode: 'off' });
+  thread('y1', BOUGHT);
+  fromPage('y1', 'Hi Rina! Do you have any questions?');
+  await says('y1', 'হ');
+  await sleep(REPEAT);
+  assert.equal(sent.length, 1);
+  thread('y2', BOUGHT);
+  fromPage('y2', 'আর কিছু জানতে চান?');
+  await says('y2', 'ok');
+  await sleep(REPEAT);
+  thread('y3', BOUGHT);
+  fromPage('y3', 'প্রতিনিধি কল করবেন।');
+  await says('y3', 'জি');
+  await sleep(REPEAT);
+  assert.equal(sent.length, 1);
+});
