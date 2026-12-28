@@ -41,6 +41,23 @@ export function mediaKind(att) {
   return null;
 }
 
+// Trivial acknowledgements that need no reply (used for de-prioritised tiers).
+export function isTrivialMessage(text) {
+  let t = (text || '').toLowerCase().trim();
+  if (!t) return true;
+  t = t.replace(/[\p{Extended_Pictographic}\u2600-\u27bf\u2190-\u21ff\u2b00-\u2bff]/gu, ' ');
+  t = t.replace(/[.,!?।\-_/\\|~`'"()[\]{}:;]+/g, ' ');
+  const trivial = [
+    'okay', 'okk', 'okey', 'ok apu', 'ok', 'k', 'hmmm', 'hmm', 'achha', 'acha',
+    'thik ache', 'thik', 'thanks', 'thank you', 'thnx', 'thx', 'tnx', 'ji', 'jee',
+    'স্টিকার', 'হুমম', 'হুম', 'আচ্ছা আপু', 'আচ্ছা', 'ঠিক আছে', 'ঠিক', 'ধন্যবাদ', 'জি আপু', 'জি', 'আপু', 'ভাই', 'ওকে',
+  ];
+  let s = ' ' + t.replace(/\s+/g, ' ').trim() + ' ';
+  for (const w of trivial) s = s.split(' ' + w + ' ').join(' ');
+  s = s.replace(/\s+/g, '');
+  return s.length < 2;
+}
+
 // ---- customer classification ----
 // The customer says they ALREADY ordered or received something. Deliberately excludes
 // pre-sale questions such as "ডেলিভারি চার্জ কত", "কবে পাবো", "হাতে পেয়ে টাকা দিব?".
@@ -142,7 +159,7 @@ export function extractPhone(text) {
 }
 
 // ---- prices ----
-function asciiDigits(s) {
+export function asciiDigits(s) {
   return norm(s)
     .replace(/[০-৯]/g, (d) => String(BN_DIGITS.indexOf(d)))
     .replace(/(\d),(?=\d{3}(?!\d))/g, '$1');

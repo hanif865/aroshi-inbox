@@ -83,6 +83,12 @@ test('what the customer wrote around the number goes along in the note', async (
   assert.match(crm[0].note, /মিরপুর ১০ ঢাকা/);
 });
 
+test('a place whose letters all carry vowel signs is not lost from the note', async () => {
+  thread('a3');
+  await says('a3', '01712345679 সাভার বাজার');
+  assert.match(crm[0].note, /সাভার বাজার/);
+});
+
 test('the same customer never becomes two orders', async () => {
   thread('b');
   slow = 80;

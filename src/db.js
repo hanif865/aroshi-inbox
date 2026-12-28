@@ -317,6 +317,8 @@ ensureColumn('leads', 'crm_due', 'TEXT');                      // when to try (a
 ensureColumn('leads', 'crm_tries', 'INTEGER DEFAULT 0');
 ensureColumn('leads', 'crm_error', 'TEXT');
 ensureColumn('leads', 'crm_sent', 'TEXT');                     // what the CRM was last told, as JSON
+ensureColumn('leads', 'details_due', 'TEXT');                  // when to read the order details out of the chat (see details.js)
+ensureColumn('leads', 'chat_details', 'TEXT');                 // what was last read there, as JSON
 ensureColumn('leads', 'crm_event_at', 'TEXT');                 // when the CRM's last news about this order happened
 ensureColumn('crm_settings', 'notify_customer', 'INTEGER DEFAULT 0'); // message the customer when the order moves on
 ensureColumn('crm_settings', 'sc_last_event_at', 'TEXT');
@@ -760,11 +762,12 @@ export function setLeadCrmResult(convId, { order_id, crm_status, crm_amount } = 
   );
 }
 
-const CRM_STATE = ['crm_early', 'crm_due', 'crm_tries', 'crm_error', 'crm_sent', 'phone_said', 'prev_order_ids', 'crm_status', 'crm_event_at', 'address', 'status'];
+const CRM_STATE = ['crm_early', 'crm_due', 'crm_tries', 'crm_error', 'crm_sent', 'phone_said', 'prev_order_ids', 'crm_status', 'crm_event_at', 'address', 'status', 'details_due', 'chat_details'];
 export function setLeadCrmState(convId, fields) {
   const keys = Object.keys(fields).filter((k) => CRM_STATE.includes(k));
   db.prepare(`UPDATE leads SET ${keys.map((k) => k + ' = ?').join(', ')} WHERE conversation_id = ?`).run(...keys.map((k) => fields[k]), String(convId));
 }
+export const getDueDetails = (nowIso) => db.prepare(`SELECT conversation_id FROM leads WHERE details_due <= ? LIMIT 20`).all(nowIso).map((r) => r.conversation_id);
 export const getLeadsWithOrder = (orderId) => db.prepare(`SELECT * FROM leads WHERE order_id = ?`).all(String(orderId || '-'));
 export const getLeadsInCrm = (sinceIso) => db.prepare(`SELECT * FROM leads WHERE COALESCE(order_id, '') <> '' AND crm_synced_at >= ? ORDER BY crm_synced_at DESC`).all(sinceIso);
 // The order this chat had is over; what comes next is another one.

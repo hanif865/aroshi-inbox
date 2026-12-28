@@ -10,6 +10,7 @@ import {
 } from './db.js';
 import { markHumanReplied, scheduleAiReply } from './ai.js';
 import { phoneGiven } from './crm.js';
+import { detailsSaid } from './details.js';
 import { broadcast } from './events.js';
 import { UPLOAD_DIR, registerChannel } from './outbound.js';
 import { isOwnMid, matchOwnSend, registerOwnMid, registerOwnSend } from './ownSends.js';
@@ -180,6 +181,7 @@ export async function handleTiktokEvent(body) {
     incrementLocalUnread(convId, 1);
     const phone = extractPhone(text);
     if (phone) phoneGiven(convId, { phone, text, at: created_time });
+    detailsSaid(convId, { text, at: created_time });
   } else if (!own) markHumanReplied(convId); // answered from the TikTok app itself
   if (hasPicture) {
     try {

@@ -2878,7 +2878,7 @@ function leadRow(r) {
   const addr = el('textarea'); addr.rows = 2; addr.value = r.address || ''; addr.setAttribute('aria-label', 'ঠিকানা: ' + whose);
   const note = el('textarea'); note.rows = 2; note.value = r.note || ''; note.setAttribute('aria-label', 'নোট: ' + whose);
   const qty = el('input'); qty.type = 'number'; qty.min = '1'; qty.value = r.qty || 1; qty.title = 'কয় পিস'; qty.style.width = '64px';
-  const size = el('input'); size.value = r.size || ''; size.placeholder = 'সাইজ'; size.style.width = '64px'; size.style.marginTop = '4px';
+  const size = el('input'); size.value = r.size || ''; size.placeholder = 'সাইজ'; size.title = size.value; size.style.width = '64px'; size.style.marginTop = '4px';
   const sel = el('select'); sel.setAttribute('aria-label', 'অর্ডারের অবস্থা: ' + whose);
   for (const [v, label] of STATUSES) {
     const o = el('option', null, label); o.value = v;

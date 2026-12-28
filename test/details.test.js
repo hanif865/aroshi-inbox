@@ -1,0 +1,169 @@
+// The address, colour, size and quantity a customer types in the chat end up in the order and the CRM.
+// Real server code and database; the CRM, Facebook and the model are faked.
+import test, { after, before, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aroshi-details-'));
+Object.assign(process.env, { DB_PATH: path.join(dir, 'inbox.db'), DETAILS_DELAY_MS: '60' });
+const PAGE = '77';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const crm = []; const asked = []; const sent = [];
+let found = {}; let down = false; let n = 0;
+const json = (b, status = 200) => new Response(JSON.stringify(b), { status });
+globalThis.fetch = async (url, opt = {}) => {
+  const body = JSON.parse(opt.body || '{}');
+  if (String(url).includes('api.openai.com')) {
+    asked.push(body.messages.map((m) => m.content).join('\n'));
+    if (down) return json({ error: { message: 'down' } }, 500);
+    return json({ choices: [{ message: { content: JSON.stringify({ address: '', color: '', size: '', waist: '', weight: '', qty: 0, ...found }) } }] });
+  }
+  if (String(url).includes('safecommerce')) { crm.push(body); return json({ ok: true, orderId: body.orderId || 'sc' + ++n, amount: 350 }); }
+  sent.push(body);
+  return json({ message_id: 'm' + ++n });
+};
+
+const db = await import('../src/db.js');
+const { storeMessages } = await import('../src/poller.js');
+const { handleSafeCommerceEvent } = await import('../src/crm.js');
+const { retryDetails } = await import('../src/details.js');
+
+before(() => {
+  db.savePage({ id: PAGE, name: 'Aroshi Shop', token: 't', active: true });
+  db.saveAiSettings({ enabled: false, provider: 'openai', openai_api_key: 'k' }); // works while the bot is off
+  db.saveCrmSettings({ enabled: true, auto_create: true, api_url: 'https://safecommerce.test/o', api_key: 'k', unit_price: 350, qty_prices: '2=600' });
+  db.saveProduct({ name: 'স্লিমিং বেল্ট', code: 'beltv1', price: 350, qty_prices: '2=600', sizes: 'M, L, XL', colors: 'স্কিন, ব্ল্যাক' });
+});
+beforeEach(() => { found = {}; down = false; for (const l of [crm, asked, sent]) l.length = 0; });
+after(() => setTimeout(() => process.exit(), 50));
+
+const phones = { n: 0 };
+const newPhone = () => '0191' + String(1000000 + ++phones.n);
+const lead = (id) => db.getLeadByConversation(id);
+const notes = (id) => db.getMessages(id, 30).filter((m) => m.from_page && m.sender_type === 'system').map((m) => m.text);
+async function says(id, text, at = Date.now(), wait = 200) {
+  storeMessages(PAGE, id, [{ id: 'c' + ++n, from: { id: 'u_' + id }, message: text, created_time: new Date(at).toISOString() }], {});
+  await sleep(wait);
+}
+async function ordered(id) { // a chat whose number is already in the CRM
+  db.upsertConversation({ id, page_id: PAGE, customer_id: 'u_' + id, customer_name: 'Rina Akter', last_message_text: '' });
+  db.upsertLead({ conversation_id: id, page_id: PAGE, customer_id: 'u_' + id, customer_name: 'Rina Akter' });
+  const phone = newPhone();
+  await says(id, phone);
+  crm.length = 0; asked.length = 0;
+  return lead(id).order_id;
+}
+
+test('an address typed after the number goes into the order and the CRM', async () => {
+  const id = await ordered('a');
+  found = { address: 'কুষ্টিয়া আলামপুর বাজার' };
+  await says('a', 'কুষ্টিয়া আলামপুর বাজার');
+  assert.equal(lead('a').address, 'কুষ্টিয়া আলামপুর বাজার');
+  assert.deepEqual(crm, [{ orderId: id, address: 'কুষ্টিয়া আলামপুর বাজার' }]);
+  assert.equal(sent.length, 0, 'the customer hears nothing of it');
+});
+
+test('colour, size and pieces too, with the price for two', async () => {
+  await ordered('b');
+  found = { color: 'স্কিন', size: 'L', qty: 2 };
+  await says('b', 'স্কিন কালার, L সাইজ, দুইটা দিবেন');
+  assert.equal(lead('b').color, 'স্কিন');
+  assert.equal(lead('b').size, 'L');
+  assert.equal(lead('b').qty, 2);
+  assert.equal(crm[0].items[0].qty, 2);
+  assert.equal(crm[0].items[0].unitPrice, 300);
+});
+
+test('a waist or a weight is kept where the size goes, until a size is chosen', async () => {
+  await ordered('b2');
+  found = { waist: '36', weight: '72 kg' };
+  await says('b2', '72 kg komor 36');
+  assert.equal(lead('b2').size, 'কোমর 36, ওজন 72 kg');
+  found = { waist: '36', weight: '৭০ এর মতো হবে হয় তো' };
+  await says('b2', 'ওজন ৭০ এর মতো হবে হয় তো');
+  assert.equal(lead('b2').size, 'কোমর 36, ওজন ৭০', 'the measure alone, not the talk around it');
+  found = { waist: '36', weight: '72 kg', size: 'XL' };
+  await says('b2', 'XL দেন');
+  assert.equal(lead('b2').size, 'XL');
+});
+
+test('what was written before the number counts, and several messages are read together', async () => {
+  db.upsertConversation({ id: 'c', page_id: PAGE, customer_id: 'u_c', customer_name: 'Rina', last_message_text: '' });
+  db.upsertLead({ conversation_id: 'c', page_id: PAGE, customer_id: 'u_c' });
+  await says('c', 'ঠিকানা বগুড়া সদর');
+  assert.equal(asked.length, 0, 'no number yet: nothing to fill in');
+  found = { address: 'বগুড়া সদর, সাতমাথা' };
+  await says('c', newPhone(), Date.now(), 10);
+  await says('c', 'সাতমাথা');
+  assert.equal(asked.length, 1);
+  assert.match(asked[0], /বগুড়া সদর/);
+  assert.equal(lead('c').address, 'বগুড়া সদর, সাতমাথা');
+});
+
+test('nothing the customer did not write is believed', async () => {
+  await ordered('d');
+  found = { address: 'মিরপুর ১০, ঢাকা', color: 'লাল', size: 'S', qty: 3 };
+  await says('d', 'মিরপুর এ থাকি');
+  const l = lead('d');
+  assert.deepEqual([l.address || '', l.color || '', l.size || '', l.qty], ['', '', '', 1]);
+  assert.equal(crm.length, 0);
+});
+
+test('what staff wrote stays; what the customer corrects changes', async () => {
+  await ordered('e');
+  found = { address: 'মিরপুর ১০' };
+  await says('e', 'মিরপুর ১০');
+  found = { address: 'মিরপুর ১১' };
+  await says('e', 'না, মিরপুর ১১');
+  assert.equal(lead('e').address, 'মিরপুর ১১');
+  db.updateLead(lead('e').id, { address: 'বাসা ৫, রোড ২, মিরপুর ১১', qty: 2 });
+  found = { address: 'মিরপুর ১২', qty: 1 };
+  await says('e', 'মিরপুর ১২, ১ পিস');
+  assert.equal(lead('e').address, 'বাসা ৫, রোড ২, মিরপুর ১১');
+  assert.equal(lead('e').qty, 2);
+  assert.match(notes('e')[0], /মিরপুর ১২/, 'staff are told instead');
+  await says('e', 'আচ্ছা মিরপুর ১২ কিন্তু');
+  assert.equal(notes('e').length, 1, 'once');
+});
+
+test('a confirmed order is not touched, the team is told; a delivered one is left alone', async () => {
+  const id = await ordered('f');
+  await handleSafeCommerceEvent({ event: 'order.status_changed', orderId: id, at: new Date().toISOString(), order: { id }, data: { to: 'confirmed' } });
+  found = { address: 'গাজীপুর চৌরাস্তা' };
+  await says('f', 'গাজীপুর চৌরাস্তা পাঠান');
+  assert.equal(lead('f').address || '', '');
+  assert.equal(crm.length, 0);
+  assert.match(notes('f')[0], /গাজীপুর চৌরাস্তা/);
+  await handleSafeCommerceEvent({ event: 'order.courier_updated', orderId: id, at: new Date().toISOString(), order: { id }, data: { phase: 'delivered' } });
+  asked.length = 0;
+  await says('f', 'গাজীপুর থেকে বলছি');
+  assert.equal(asked.length, 0);
+});
+
+test('while the CRM sends us no news, an older order may have been filled in there: the team is told', async () => {
+  await ordered('g');
+  db.default.prepare('UPDATE crm_settings SET sc_last_event_at = NULL').run();
+  db.default.prepare("UPDATE leads SET crm_synced_at = ? WHERE conversation_id = 'g'").run(new Date(Date.now() - 4 * 3600_000).toISOString());
+  found = { address: 'সাভার বাজার' };
+  await says('g', 'সাভার বাজার');
+  assert.equal(crm.length, 0);
+  assert.match(notes('g')[0], /সাভার বাজার/);
+});
+
+test('small talk and old messages cost nothing; a failed reading is tried again', async () => {
+  await ordered('h');
+  await says('h', 'ok');
+  await says('h', '👍');
+  await says('h', 'সাভার বাজার', Date.now() - 30 * 3600_000);
+  assert.equal(asked.length, 0);
+  down = true;
+  await says('h', 'সাভার বাজার');
+  assert.equal(asked.length, 1);
+  down = false; found = { address: 'সাভার বাজার' };
+  db.default.prepare("UPDATE leads SET details_due = ? WHERE conversation_id = 'h'").run(new Date(Date.now() - 1000).toISOString());
+  await retryDetails();
+  await sleep(60);
+  assert.equal(lead('h').address, 'সাভার বাজার');
+});

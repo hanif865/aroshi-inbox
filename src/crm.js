@@ -99,7 +99,7 @@ function earlyNote(lead, conv) {
     `ইনবক্স থেকে নম্বর${page ? ` (${page.name})` : ''}`,
     conv && conv.ad_title ? `অ্যাড: ${conv.ad_title}` : '',
     lead.address ? '' : 'ঠিকানা বাকি',
-    /\p{L}{2}/u.test(said) ? `কাস্টমার লিখেছেন: ${said.slice(0, 300)}` : '',
+    /[\p{L}\p{M}]{2}/u.test(said) ? `কাস্টমার লিখেছেন: ${said.slice(0, 300)}` : '',
   ].filter(Boolean).join('। ');
 }
 

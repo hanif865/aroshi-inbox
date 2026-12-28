@@ -30,6 +30,7 @@ import { extractPhone } from './poller.js';
 import { broadcast } from './events.js';
 import { markHumanReplied, registerAiWaSender, scheduleAiReply } from './ai.js';
 import { phoneGiven } from './crm.js';
+import { detailsSaid } from './details.js';
 import { matchOwnSend } from './ownSends.js';
 
 const DB_PATH = process.env.DB_PATH || './data/inbox.db';
@@ -330,6 +331,7 @@ async function handleIncomingWaMessage(accountId, sock, m, { isLive = true } = {
     if (replyTo) setMessageReplyTo(mid, replyTo);
 
     if (inserted) {
+      if (!fromPage) detailsSaid(convId, { text, at: createdTime });
       if (isLive && !fromPage) {
         incrementLocalUnread(convId, 1);
       }

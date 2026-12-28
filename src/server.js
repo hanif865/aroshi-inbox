@@ -81,6 +81,7 @@ import { orderFormView, submitOrderForm } from './orderForm.js';
 import { PRODUCT_DIR, mimeOfFile, sendProductCards } from './outbound.js';
 import { sendTextMessage, sendMediaMessage, fetchConversationMessages, fetchMedia, fetchSubscribedApps, fetchAllConversations, fetchAllConversationMessages } from './graph.js';
 import { syncLeadToCrm, maybeAutoSyncLead, handleSafeCommerceEvent, startCrmRetries } from './crm.js';
+import { startDetails } from './details.js';
 import { startNudger } from './nudger.js';
 import { handleFeedChange, ignoreComment, planComment, resumeComments, sendComment, setPostProducts } from './comments.js';
 import { countRequests, startStopping } from './busy.js';
@@ -1216,6 +1217,7 @@ export const server = app.listen(PORT, () => {
   startNudger();
   startAiRecovery();
   startCrmRetries();
+  startDetails();
   resumeComments();
   startBackups();
 });

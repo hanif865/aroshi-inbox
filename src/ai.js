@@ -23,7 +23,7 @@ import {
   shopForPage,
 } from './db.js';
 import { broadcast } from './events.js';
-import { classifyConversation, extractPhone, isSystemMessage, mediaKind, priceViolation, stickersAsText, unansweredCustomerMessages } from './signals.js';
+import { classifyConversation, extractPhone, isSystemMessage, isTrivialMessage, mediaKind, priceViolation, stickersAsText, unansweredCustomerMessages } from './signals.js';
 import { AGENT_SCHEMA, leadNote, messageForModel, planReply, teamNoteText } from './agent.js';
 import { isBusy, whileBusy } from './busy.js';
 import { OUT_TODAY_RE, factsText, missingFields, orderNumber, orderStage, orderTotals, priceNote, productRef, receiptText, summaryHash, summaryText } from './catalog.js';
@@ -170,23 +170,6 @@ const BEHAVIOUR_FRAMEWORK = `# উত্তর দেওয়ার আগে
 - হাতে পাওয়ার কথা বললে ধন্যবাদ দাও। ব্যবহারের নিয়ম শুধু জিজ্ঞেস করলে বলো।
 - ডেলিভারি কবে জানতে চাইলে [শপের তথ্য]-এর সাধারণ সময়টা বলো; [অর্ডার কনটেক্সট]-এ কুরিয়ার বা ডেলিভারির খবর থাকলে সেটা বলো।
 - কবে পাঠাতে হবে, ঠিকানা বদল, চেঞ্জ, রিটার্ন, বাতিল বা অভিযোগ হলে তর্ক নয়: বলো টিমকে জানানো হচ্ছে, প্রতিনিধি যোগাযোগ করবে।`;
-
-// Trivial acknowledgements that need no reply (used for de-prioritised tiers).
-function isTrivialMessage(text) {
-  let t = (text || '').toLowerCase().trim();
-  if (!t) return true;
-  t = t.replace(/[\p{Extended_Pictographic}\u2600-\u27bf\u2190-\u21ff\u2b00-\u2bff]/gu, ' ');
-  t = t.replace(/[.,!?।\-_/\\|~`'"()[\]{}:;]+/g, ' ');
-  const trivial = [
-    'okay', 'okk', 'okey', 'ok apu', 'ok', 'k', 'hmmm', 'hmm', 'achha', 'acha',
-    'thik ache', 'thik', 'thanks', 'thank you', 'thnx', 'thx', 'tnx', 'ji', 'jee',
-    'স্টিকার', 'হুমম', 'হুম', 'আচ্ছা আপু', 'আচ্ছা', 'ঠিক আছে', 'ঠিক', 'ধন্যবাদ', 'জি আপু', 'জি', 'আপু', 'ভাই', 'ওকে',
-  ];
-  let s = ' ' + t.replace(/\s+/g, ' ').trim() + ' ';
-  for (const w of trivial) s = s.split(' ' + w + ' ').join(' ');
-  s = s.replace(/\s+/g, '');
-  return s.length < 2;
-}
 
 const quotedMessage = (mid) => { const m = getMessage(mid); return m && stickersAsText(m); };
 
