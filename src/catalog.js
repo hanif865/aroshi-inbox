@@ -81,6 +81,14 @@ export function priceNote(products, shop) {
   return { note: lines.join('\n'), extra: [...withDelivery] };
 }
 
+// What a bot that only writes text needs to know about each product.
+export const factsText = (products) => products.map((p) => [
+  p.name, priceText(p), hasStock(p) ? '' : 'স্টক শেষ',
+  p.sizes.length ? 'সাইজ: ' + availableSizes(p).join(', ') : '',
+  p.colors.length ? 'রং: ' + availableColors(p).join(', ') : '',
+  p.description ? 'বিবরণ: ' + p.description.replace(/\s+/g, ' ').slice(0, 500) : '',
+].filter(Boolean).join(' | ')).join('\n');
+
 // ---- finding products ----
 export function searchProducts(products, text, limit = 30) {
   if (products.length <= limit) return products;

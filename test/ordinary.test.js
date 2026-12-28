@@ -1,0 +1,147 @@
+// The ordinary bot (agent switched off) with what real customers sent on 27 December 2026:
+// a thumbs-up, voice clips, pictures, and pain from wearing the belt. Facebook and the model are faked.
+import test, { after, before, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aroshi-ordinary-'));
+process.env.DB_PATH = path.join(dir, 'inbox.db');
+process.env.TYPING_MS_PER_CHAR = '0';
+const PAGE = 'page1';
+const JPG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+const MP4 = Buffer.from('\0\0\0\x18ftypisom0000', 'latin1');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const sent = []; const replies = []; const looks = []; const fetched = [];
+let look; let voice; let plain = ''; let voiceFails; let n = 0;
+const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
+const AGENT = { reply: 'জি', call_as: 'unknown', show_products: [], media: 'none', media_product: '', ask: 'none', ask_product: '', action: 'none', team_note: '', order: { items: [], name: '', phone: '', address: '', zone: 'unknown', note: '' } };
+globalThis.fetch = async (url, opt = {}) => {
+  const u = String(url);
+  if (u.includes('audio/transcriptions')) return voiceFails ? json({ error: { message: 'down' } }, 500) : json({ text: voice });
+  if (u.includes('api.openai.com')) {
+    const body = JSON.parse(opt.body);
+    const schema = body.response_format && body.response_format.json_schema.schema.properties;
+    const isLook = !!schema && 'seen' in schema;
+    (isLook ? looks : replies).push(body);
+    const content = isLook ? JSON.stringify({ seen: '', written: '', match: 'none', products: [], ...look }) : schema ? JSON.stringify({ ...AGENT, reply: 'উত্তর ' + ++n }) : plain || 'উত্তর ' + ++n;
+    return json({ choices: [{ message: { content } }] });
+  }
+  if (!opt.body) { fetched.push(u); return new Response(u.includes('voice') ? MP4 : JPG); }
+  const body = JSON.parse(opt.body);
+  if (body.message) sent.push(body.message.text);
+  return json({ message_id: 'm' + ++n });
+};
+
+const db = await import('../src/db.js');
+await import('../src/ai.js');
+const { storeMessages } = await import('../src/poller.js');
+
+const LIKE = { mime_type: 'image/png', name: 'sticker-369239263222822', image_data: { url: 'https://scontent.xx.fbcdn.net/like.png', render_as_sticker: true, sticker_id: 369239263222822 } };
+const STICKER = { ...LIKE, name: 'sticker-1', image_data: { ...LIKE.image_data, sticker_id: 1 } };
+const picture = { mime_type: 'image/jpeg', name: 'x.jpg', image_data: { url: 'https://scontent.xx.fbcdn.net/pic.jpg', render_as_sticker: false } };
+const clip = { mime_type: 'audio/mpeg', name: 'audioclip-17.mp4', file_url: 'https://cdn.fbsbx.com/voice.mp4' };
+let belt;
+function thread(id, lead) {
+  db.upsertConversation({ id, page_id: PAGE, customer_id: 'u_' + id, customer_name: 'Rina Akter', last_message_text: '' });
+  db.upsertLead({ conversation_id: id, page_id: PAGE, customer_id: 'u_' + id, customer_name: 'Rina Akter' });
+  if (lead) db.updateLead(db.getLeadByConversation(id).id, lead);
+}
+const BOUGHT = { phone: '01712345678', status: 'confirmed' };
+async function says(conv, text, ...files) {
+  storeMessages(PAGE, conv, [{
+    id: 'c' + ++n, from: { id: 'u_' + conv }, message: text, created_time: new Date().toISOString(),
+    ...(files.length ? { attachments: { data: files } } : {}),
+  }], { trackUnread: true, emitEvents: true });
+  await sleep(1400);
+}
+const REPEAT = 4200; // someone who has ordered is answered after 5 seconds at the earliest
+const lastTurn = () => replies.at(-1).messages.at(-1).content;
+const notes = (id) => db.getMessages(id, 20).filter((m) => m.from_page && m.sender_type === 'system');
+const status = (id) => db.getConversation(id).ai_status;
+
+before(() => {
+  db.savePage({ id: PAGE, name: 'Test', token: 't', active: true });
+  db.saveAiSettings({ enabled: true, provider: 'openai', openai_api_key: 'k', system_prompt: '১ পিস ৩৫০৳', reply_delay_new: 1, reply_delay_low: 1 });
+  db.saveChannelAiConfig({ channel_id: PAGE, enabled: true });
+  db.saveShopSettings({ delivery_dhaka: '60', delivery_outside: '120', public_url: 'https://shop.example' });
+  belt = db.saveProduct({ name: 'স্লিমিং বেল্ট', price: 350, sizes: 'M, L', colors: 'কালো' });
+});
+beforeEach(() => { plain = ''; look = {}; voice = ''; voiceFails = false; for (const l of [sent, replies, looks, fetched]) l.length = 0; });
+after(() => setTimeout(() => process.exit(), 50));
+
+for (const mode of ['off', 'live']) {
+  test(`a thumbs-up is a thumbs-up, not a picture (agent ${mode})`, async () => {
+    db.saveShopSettings({ agent_mode: mode });
+    thread('k' + mode);
+    await says('k' + mode, '', LIKE);
+    assert.equal(lastTurn(), '👍');
+    assert.equal(looks.length + fetched.length, 0);
+    await says('k' + mode, 'এটা দেখেন', STICKER, picture);
+    assert.match(lastTurn(), /\[স্টিকার\][^]*কাস্টমারের ছবি/);
+    assert.equal(looks.length, 1);
+  });
+
+  test(`pain from using the product goes straight to the team (agent ${mode})`, async () => {
+    db.saveShopSettings({ agent_mode: mode });
+    const id = 'h' + mode;
+    thread(id, BOUGHT);
+    await says(id, 'Apu porla to amar porlm hoy kalka porci pet khub betha korca');
+    assert.equal(replies.length, 0);
+    assert.equal(sent.length, 1);
+    assert.match(sent[0], /ব্যবহার করবেন না[^]*ডাক্তার/);
+    assert.equal(notes(id).length, 1);
+    assert.equal(status(id), 'complaint_handoff');
+  });
+}
+
+test('pain told by voice counts too', async () => {
+  db.saveShopSettings({ agent_mode: 'off' });
+  thread('h3', BOUGHT);
+  voice = 'কালকে পরছিলাম, পেটে অনেক ব্যথা করছে';
+  await says('h3', '', clip);
+  await sleep(REPEAT);
+  assert.match(sent[0], /ডাক্তার/);
+});
+
+test('a thumbs-up from someone who has ordered needs no answer', async () => {
+  thread('k3', BOUGHT);
+  await says('k3', '', LIKE);
+  await sleep(REPEAT);
+  assert.equal(sent.length, 0);
+  assert.equal(status('k3'), 'skipped_trivial');
+});
+
+test('voice messages are heard, pictures seen, and the sizes are known', async () => {
+  thread('k4');
+  voice = 'এটার দাম কত';
+  await says('k4', '', clip);
+  assert.match(lastTurn(), /ভয়েসে বলেছে[^]*এটার দাম কত/);
+  look = { seen: 'কালো বেল্ট', match: 'exact', products: ['P' + belt.id] };
+  await says('k4', '', picture);
+  assert.match(lastTurn(), /কালো বেল্ট[^]*স্লিমিং বেল্ট/);
+  assert.match(replies.at(-1).messages[0].content, /স্লিমিং বেল্ট[^\n]*সাইজ: M, L/);
+  assert.equal(sent.length, 2);
+});
+
+test('what could not be heard goes to the team, not to guesswork', async () => {
+  thread('k5');
+  voiceFails = true;
+  await says('k5', '', clip);
+  assert.equal(replies.length, 0);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /লিখে/);
+  assert.equal(notes('k5').length, 1);
+});
+
+test('when the bot says the team is told, the team is told', async () => {
+  thread('n1'); thread('n2');
+  plain = 'মঙ্গলবারের পর পাঠানোর কথা টিমকে জানাচ্ছি, প্রতিনিধি যোগাযোগ করবেন।';
+  await says('n1', 'মঙ্গলবারের পর পাঠাবেন');
+  assert.match(notes('n1')[0].text, /মঙ্গলবারের পর পাঠাবেন/);
+  plain = '১ পিস ৩৫০৳, নম্বর দিলে প্রতিনিধি কল করে অর্ডার কনফার্ম করবেন।';
+  await says('n2', 'দাম কত');
+  assert.equal(notes('n2').length, 0, 'an ordinary sales answer needs nobody');
+});

@@ -18,8 +18,23 @@ export function isSystemMessage(m) {
 }
 
 // ---- attachments ----
+const LIKES = ['369239263222822', '369239343222814', '369239383222810']; // Messenger's 👍 in its three sizes
+const stickerId = (att) => String((att && att.image_data && att.image_data.sticker_id) || (/^sticker-(\d+)/.exec((att && att.name) || '') || [])[1] || '');
+const isSticker = (att) => !!stickerId(att) || !!(att && att.image_data && att.image_data.render_as_sticker);
+
+// A sticker is something the customer said, not a picture of a product.
+export function stickersAsText(m) {
+  const all = Array.isArray(m.attachments) ? m.attachments : [];
+  const stickers = all.filter(isSticker);
+  if (!stickers.length) return m;
+  const rest = all.filter((a) => !isSticker(a));
+  const said = stickers.map((a) => (LIKES.includes(stickerId(a)) ? '👍' : '[স্টিকার]'));
+  return { ...m, text: [m.text, ...said].filter(Boolean).join('\n'), attachments: rest.length ? rest : null };
+}
+
 // Facebook sends voice clips as mp4, sometimes labelled as video.
 export function mediaKind(att) {
+  if (isSticker(att)) return null; // Facebook sends stickers as images
   const mime = String((att && att.mime_type) || '').toLowerCase();
   if (mime.startsWith('audio') || /^audioclip/i.test((att && att.name) || '')) return 'voice';
   if (mime.startsWith('image') || (att && att.image_data)) return 'image';
@@ -41,6 +56,25 @@ const ALREADY_ORDERED_RE = rx([
 
 // Complaint / cancel / refund / defective wording.
 const COMPLAINT_RE = rx('(চেঞ্জ|change\\b|পরিবর্তন|রিটার্ন|return\\b|ফেরত|বাতিল|cancel|ক্যান্সেল|নষ্ট|কাজ\\s*কর(ে|ছে)?\\s*না|কাজ\\s*হয়\\s*নি|কাজ\\s*হচ্ছে\\s*না|অভিযোগ|ভাঙ্গা|ভাঙা|টাকা\\s*(বেশি|কেটে|নিল|নিয়ে|ফেরত)|বেশি\\s*টাকা|প্রতারণা|ঠকা|refund|নকল\\s*(দিয়|পাঠা|মাল|পণ্য))');
+
+// ---- harm from using the product ----
+// Many customers buy because something hurts, so the pain alone says nothing: it has to
+// come from wearing or using what they bought, and not be about it getting better.
+const PAIN = '(ব্য?াথা|ব্যথা|বেথা|পেইন|\\bb(e|a|ya)tha|\\bpain\\b|চুলকা|chulka|জ্বালা|জ্বল(ে|ছে|তে)|\\bjal[ao]|এলার্জি|অ্যালার্জি|\\b[ae]l+[ae]rg[iy]|ফোসকা|ফুসকুড়ি|র.?্যাশ|\\brash|লাল\\s*(দাগ|হয়)|শ্বাস|shash|দম\\s*(বন্ধ|আটক)|dom\\s*bond|বমি|\\bbomi|অসুস্থ|osust?ho|ফুলে\\s*(গে|যা))';
+const PAIN_RE = rx(PAIN);
+const WEAR_RE = rx('(পরলে|পড়লে|পরে\\s|পরি\\s|পরার|পরছি|পড়ছি|পরেছি|পরতেছি|ব্যবহার|\\bpor(l[ae]|ar|e|i)\\b|\\bpor(ci|si|chi|echi|esi|tesi)|\\buse\\b)');
+const WORE_RE = rx('(পরার\\s*পর|পরছি|পড়ছি|পরেছি|পরতেছি|ব্যবহার\\s*কর(ছি|েছি|ার\\s*পর|তেছি)|\\bpor(ci|si|chi|echi|esi|tesi)|\\bporar\\s*por|\\buse\\s*k(orchi|orsi|orci|orar\\s*por|oresi|orechi))');
+const HURTS_NOW_RE = rx(PAIN + '.{0,14}(কর|হয়|হচ্ছে|হইছে|হইতে|গেছে|\\bkor|\\bhoy|\\bhoi|\\bhocc?he)');
+const BETTER_RE = rx('(কম(বে|ে|ছে|েছে|ানো|াতে|ায়)|ভালো\\s*(হ|লাগ)|সার(বে|ে)|দূর\\s*হ|\\bkom(be|e|se|che|ate|ano)|\\bv?b?h?alo\\s*ho|' + PAIN + '(র|য়|r)?\\s*(জন্য|jonno))');
+const BUYING_RE = rx('(নিব|নেব|নিতে\\s*চাই|\\bnib|\\bnite\\s*chai)');
+const ASKING_RE = rx('([?？]|(^|\\s)(কি|ki)(\\s|$))');
+
+function harmed(text, owns, gavePhone) {
+  if (!PAIN_RE.test(text) || BETTER_RE.test(text)) return false;
+  if (WORE_RE.test(text)) return true;
+  if (owns) return WEAR_RE.test(text) || (HURTS_NOW_RE.test(text) && !BUYING_RE.test(text));
+  return gavePhone && WEAR_RE.test(text) && HURTS_NOW_RE.test(text) && !ASKING_RE.test(text);
+}
 
 // "…করা যাবে?", "…না হলে?" — asking about a rule, not reporting a problem.
 const POLICY_QUESTION_RE = rx('(যাবে|যায়|যাবো|পারব|পারবো|হলে|করলে|নিয়ম|পলিসি|policy|jabe|jay\\b|parbo|hole|korle|[?？])');
@@ -76,12 +110,13 @@ export function classifyConversation(conv, lead, history) {
   const gavePhone = hasPhone && !isWhatsApp;
   const hasRecord = RECORD_STATUSES.includes(status) || !!(lead && ((lead.order_id && !lead.crm_early) || lead.crm_status));
   const saysOrdered = ALREADY_ORDERED_RE.test(text);
-  const complaint = COMPLAINT_RE.test(text)
-    && (hasRecord || saysOrdered || (gavePhone && !POLICY_QUESTION_RE.test(text)));
+  const health = harmed(text, hasRecord || saysOrdered, gavePhone);
+  const complaint = health || (COMPLAINT_RE.test(text)
+    && (hasRecord || saysOrdered || (gavePhone && !POLICY_QUESTION_RE.test(text))));
   const returning = hasRecord || gavePhone || saysOrdered;
   return {
     tier: complaint ? 'complaint' : returning ? 'low' : 'high',
-    hasPhone, gavePhone, hasRecord, saysOrdered, complaint,
+    hasPhone, gavePhone, hasRecord, saysOrdered, complaint, health,
   };
 }
 

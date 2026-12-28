@@ -56,3 +56,16 @@ test('Facebook notices', () => {
   assert.ok(isSystemNotice('Rina replied to an ad'));
   assert.ok(!isSystemNotice('আমি অ্যাড দেখে লিখছি'));
 });
+
+test('harm from using the product is told apart from the pain it is bought for', () => {
+  const health = (text, status = 'confirmed') => classifyConversation({}, { status }, [{ from_page: 0, text }]).health;
+  for (const t of ['Apu porla to amar porlm hoy kalka porci pet khub betha korca', 'বেল্ট পরলে পেট ব্যথা করে', 'পরার পর চুলকায়', 'পরলে শ্বাস নিতে কষ্ট হয়', 'use korle batha kore', 'পরার পর লাল দাগ হয়ে গেছে', 'পেট অনেক ব্যথা করতেছে']) {
+    assert.equal(health(t), true, t);
+    assert.equal(health(t.normalize('NFD')), true, t);
+  }
+  assert.equal(health('কালকে পরছি, পেট ব্যথা করছে', 'new'), true, 'bought by phone, so not on record here');
+  for (const t of ['কোমর ব্যথার জন্য নিতে চাই', 'বেল্ট পরলে কি কোমর ব্যথা কমবে?', 'পরলে কোমরের ব্যথা ভালো হবে?', 'komor batha kombe?', 'পেটের চর্বি কমানোর জন্য', 'পেট ঝুলে গেছে, কোমরে ব্যথা করে'])
+    assert.equal(health(t, 'new'), false, t);
+  for (const t of ['পরে ব্যথা কমেছে, ধন্যবাদ', 'আরেকটা নিব মায়ের জন্য, মায়ের কোমর ব্যথা', 'দাম কত', 'কবে পাবো'])
+    assert.equal(health(t), false, t);
+});
