@@ -76,6 +76,17 @@ test('colour, size and pieces too, with the price for two', async () => {
   assert.equal(crm[0].items[0].unitPrice, 300);
 });
 
+test('two pieces in two sizes or colours keep both', async () => {
+  await ordered('b3');
+  found = { size: 'M', qty: 2 };
+  await says('b3', 'দুই পিস লাগবে এক পিস এম');
+  found = { size: 'M, L', color: '1 ব্ল্যাক + 1 স্কিন', qty: 2 };
+  await says('b3', 'একটা L আর একটা M দিয়ে দেন, একটা ব্ল্যাক একটা স্কিন');
+  assert.equal(lead('b3').size, 'M, L');
+  assert.equal(lead('b3').color, 'ব্ল্যাক, স্কিন');
+  assert.equal(crm.at(-1).size, 'M, L');
+});
+
 test('a waist or a weight is kept where the size goes, until a size is chosen', async () => {
   await ordered('b2');
   found = { waist: '36', weight: '72 kg' };

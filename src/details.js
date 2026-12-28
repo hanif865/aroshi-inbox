@@ -31,6 +31,7 @@ const SCHEMA = {
 const prompt = (colors, sizes) => `একটা অনলাইন দোকানের চ্যাট পড়ে কাস্টমারের অর্ডারের তথ্য তোলো। শুধু কাস্টমার নিজে যা লিখেছে; দোকানের কথা থেকে কিছু নেবে না, আন্দাজ করবে না। না পেলে "" (qty হলে 0)।
 - address: পণ্য যে ঠিকানায় যাবে। কাস্টমারের শব্দ হুবহু, বানান বা ভাষা না বদলে। কয়েকটা মেসেজে ভাগ করে লিখলে জোড়া দাও। আগেরটা শুধরে দিলে শেষেরটা। নাম, ফোন নম্বর ও অন্য কথা বাদ। শুধু ডেলিভারি নিয়ে প্রশ্নে জায়গার নাম এলে সেটা ঠিকানা নয়।
 - color: যে রং নিতে চেয়েছে${colors.length ? `, এর একটা: ${colors.join(' | ')}` : ''}। শুধু রং আছে কি না জানতে চাইলে "".
+- একাধিক পিসে আলাদা সাইজ বা রং চাইলে সবগুলো কমা দিয়ে লেখো, যেমন "M, L"।
 - size: যে সাইজ নিতে চেয়েছে${sizes.length ? `, এর একটা: ${sizes.join(' | ')}` : ''}। কোমরের মাপ বা ওজন থেকে নিজে সাইজ বের করবে না।
 - waist: কোমর বা পেটের মাপ, শুধু সংখ্যাটা যেভাবে লিখেছে। জায়গার নামের পাশে লেখা সংখ্যা (বাসা, রোড, যেমন "নামাপাড়া 30/32") মাপ নয়, ঠিকানার অংশ। weight: ওজন, এককসহ যেভাবে লিখেছে।
 - qty: কয় পিস নিতে চেয়েছে। শুধু দাম জানতে "২ পিস কত" বললে 0।
@@ -51,7 +52,12 @@ const measure = (v) => (v.match(/[\d০-৯]+(?:[.,/\s-]+[\d০-৯]+)*(?:\s*(?:
 
 function believable(raw, said, colors, sizes) {
   const s = (v) => String(v ?? '').normalize('NFC').replace(/\s+/g, ' ').trim().slice(0, 300);
-  const pick = (v, list) => (list.length ? list.find((o) => plain(o) === plain(s(v))) || '' : wrote(s(v), said) ? s(v) : '');
+  // One each of two sizes: "M, L".
+  const pick = (v, list) => {
+    if (!list.length) return wrote(s(v), said) ? s(v) : '';
+    const named = s(v).split(/[,+/&]/).map((x) => plain(x.replace(/^\s*[\d০-৯]+(?:\s*(?:x|টা|টি|পিস))?\s+/iu, '').trim()));
+    return [...new Set(named.map((x) => list.find((o) => plain(o) === x)).filter(Boolean))].join(', ');
+  };
   const out = {};
   const address = s(raw.address).replace(/[,،।\s]+$/, '');
   if (/[\p{L}\p{M}]{2}/u.test(address) && !extractPhone(address) && wrote(address, said)) out.address = address;
