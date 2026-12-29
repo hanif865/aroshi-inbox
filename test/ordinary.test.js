@@ -229,6 +229,13 @@ test('asked for a picture, the bot sends the pictures themselves', () => withPho
   assert.deepEqual(sent, ['এই যে আপু', '📷 aa11.jpg', '📷 bb22.jpg']);
 }));
 
+test('the product name copied along with the mark is not sent', () => withPhotos(async () => {
+  thread('pcopy');
+  plain = `আসল ছবির কথা টিমকে জানাচ্ছি।\nস্লিমিং বেল্ট: [ছবি P${belt.id}]`;
+  await says('pcopy', 'asol pic den');
+  assert.deepEqual(sent, ['আসল ছবির কথা টিমকে জানাচ্ছি।', '📷 aa11.jpg', '📷 bb22.jpg']);
+}));
+
 test('one colour asked, one picture sent', () => withPhotos(async () => {
   thread('p2');
   plain = `[ছবি P${belt.id} স্কিন]`;
@@ -325,4 +332,63 @@ test('"হ" to our question is an answer, "ok" is not', async () => {
   await says('y3', 'জি');
   await sleep(REPEAT);
   assert.equal(sent.length, 1);
+});
+
+// Facebook dates messages by the second, our own by the millisecond: what a customer sends in the
+// second we answer looks older than the answer. "এটাতে কাজ হবে তো" got no reply on 29 December 2026.
+const crossed = (conv, message) => {
+  const ours = db.getMessages(conv, 20).filter((m) => m.from_page).at(-1);
+  storeMessages(PAGE, conv, [{ id: 'c' + ++n, from: { id: 'u_' + conv }, message, created_time: ours.created_time.slice(0, 19) + '+0000' }],
+    { trackUnread: true, emitEvents: true, lastReadAt: db.getConversation(conv).last_read_at });
+};
+
+test('a message sent in the very second we answered is answered too', async () => {
+  db.saveShopSettings({ agent_mode: 'off' });
+  thread('x1');
+  await says('x1', 'এটাই এক নাম্বার তো');
+  assert.equal(sent.length, 1);
+  crossed('x1', 'এটাতে কাজ হবে তো');
+  await sleep(1400);
+  assert.equal(sent.length, 2);
+  assert.match(lastTurn(), /কাজ হবে তো/);
+});
+
+test('and it is not forgotten when the customer goes on writing', async () => {
+  db.saveShopSettings({ agent_mode: 'off' });
+  thread('x2');
+  await says('x2', 'দাম কত');
+  crossed('x2', 'ঢাকার বাইরে ডেলিভারি চার্জ কত');
+  await says('x2', 'এটা কি পেটের ভুঁড়ি কমায়');
+  assert.equal(sent.length, 2);
+  assert.equal(openCount(), '2');
+  assert.deepEqual(replies.at(-1).messages.slice(-3).map((m) => m.role), ['assistant', 'user', 'user']);
+  await says('x2', 'আচ্ছা, রং কি কি');
+  assert.equal(openCount(), undefined, 'answered once, not again');
+});
+
+test('an old message that only now reaches us starts no answer', async () => {
+  db.saveShopSettings({ agent_mode: 'off' });
+  thread('x3');
+  await says('x3', 'দাম কত');
+  storeMessages(PAGE, 'x3', [{ id: 'c' + ++n, from: { id: 'u_x3' }, message: 'হ্যালো', created_time: new Date(Date.now() - 3600_000).toISOString() }],
+    { trackUnread: true, emitEvents: true, lastReadAt: db.getConversation('x3').last_read_at });
+  await sleep(1400);
+  assert.equal(sent.length, 1);
+});
+
+test('"নিব না" after giving the number: the team is told, the model knows', async () => {
+  db.saveShopSettings({ agent_mode: 'off' });
+  thread('r1', { phone: '01712345678' });
+  db.setLeadCrmResult('r1', { order_id: 'o_r1', crm_status: 'on-hold' });
+  await says('r1', 'বেল নিমু না ভাই');
+  await sleep(REPEAT);
+  assert.equal(sent.length, 1);
+  assert.match(replies.at(-1).messages[0].content, /অর্ডারটা নিতে চাচ্ছেন না/);
+  assert.equal(notes('r1').filter((m) => /নিতে চাচ্ছেন না/.test(m.text)).length, 1);
+  thread('r2', { phone: '01712345678' });
+  db.setLeadCrmResult('r2', { order_id: 'o_r2', crm_status: 'in_transit' });
+  await says('r2', 'nibo na');
+  await sleep(REPEAT);
+  assert.match(replies.at(-1).messages[0].content, /জোর করবে না/, 'on its way: no persuading');
+  assert.equal(notes('r2').filter((m) => /নিতে চাচ্ছেন না/.test(m.text)).length, 1);
 });

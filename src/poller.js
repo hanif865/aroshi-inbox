@@ -28,11 +28,16 @@ function previewOf(m) {
   return '';
 }
 
+// Facebook dates messages by the second, our own sends by the millisecond, and a send counts as
+// having read the chat. A message this little older than the last read was sent while we answered.
+const CROSSED_MS = 30_000;
+
 export function storeMessages(pageId, convId, msgs, opts = {}) {
   const { trackUnread = false, lastReadAt = null, isNewConv = false, emitEvents = false } = opts;
   const sorted = msgs.slice().sort((a, b) => new Date(a.created_time) - new Date(b.created_time));
   let newIncoming = 0;
   let newFromPage = 0;
+  let crossedOurs = false;
   const insertedMsgs = [];
   for (const m of sorted) {
     const fromPage = m.from && m.from.id === pageId ? 1 : 0;
@@ -90,6 +95,8 @@ export function storeMessages(pageId, convId, msgs, opts = {}) {
           newIncoming++;
         } else if (!lastReadAt || new Date(m.created_time) > new Date(lastReadAt)) {
           newIncoming++;
+        } else if (new Date(lastReadAt) - new Date(m.created_time) < CROSSED_MS) {
+          crossedOurs = true;
         }
       }
     }
@@ -104,7 +111,7 @@ export function storeMessages(pageId, convId, msgs, opts = {}) {
       messages: insertedMsgs,
       incoming_count: newIncoming,
     });
-    if (newIncoming > 0) {
+    if (newIncoming > 0 || crossedOurs) {
       scheduleAiReply(convId);
     }
   }

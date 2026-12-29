@@ -226,6 +226,9 @@ const HEALTH_HANDOFF = 'আপাতত এটা আর ব্যবহার �
 // The bot promised that a person will look at it, so a person has to hear of it.
 const TOLD_TEAM_RE = /টিমকে\s*(জানা|বলে)|(যাচাই\s*করে|জেনে)\s*(জানাব|বলব)|team\s*ke\s*(jana|bol)/iu;
 const WILL_CONTACT_RE = /প্রতিনিধি[^।]{0,40}যোগাযোগ|protinidhi[^.]{0,40}jogajog/iu;
+// The customer does not want it (any more): "নিব না", "বেল নিমু না", "lagbe na".
+const REFUSES_RE = /(?:^|[\s,।.])(?:নিব|নেব|নিবো|নেবো|নিমু|লাগবে|লাগব|নিতে চাই|nib|nibo|nebo|nimu|lagbe|lagbo|nite chai)\s*(?:না|na)(?![\p{L}\p{M}])/iu;
+const refuses = (history) => unansweredCustomerMessages(history).some((m) => REFUSES_RE.test((m.text || '').normalize('NFC')));
 const CANNOT_READ = 'ঠিকমতো শোনা বা দেখা যাচ্ছে না। কী জানতে চাচ্ছেন একটু লিখে দিবেন?';
 
 // ---- Post-processor guardrails ----
@@ -345,6 +348,11 @@ function buildOrderContext(conv, lead, history) {
   if (hasPhone && !gavePhone) lines.push('- WhatsApp নম্বর জানা আছে — আলাদা করে ফোন চাইবে না; নিতে রাজি হলে নাম, পূর্ণ ঠিকানা আর কয় পিস জেনে নাও।');
   else if (hasPhone) lines.push('- ফোন অলরেডি নেওয়া আছে — আর ফোন চাইবে না।');
   if (hasAddress) lines.push('- ঠিকানাও নেওয়া আছে।');
+  if (support && refuses(history)) {
+    lines.push('- ⚠️ কাস্টমার এখন অর্ডারটা নিতে চাচ্ছেন না। ' + (['shipped', 'delivered'].includes(orderStage(lead && lead.crm_status))
+      ? 'পণ্য পাঠানো হয়ে গেছে: রাজি করাতে জোর করবে না, বলো টিমকে জানানো হচ্ছে, প্রতিনিধি যোগাযোগ করবে।'
+      : '[শপের তথ্য]-এ নিতে না চাইলে কী করবে লেখা থাকলে মোড সাপোর্ট হলেও সেটাই মানো।'));
+  }
   if (saysOrdered) lines.push('- ⚠️ কাস্টমারের শেষ মেসেজ পোস্ট-পারচেজ/সাপোর্ট সংক্রান্ত — বিক্রির কথা তুলবে না।');
   return lines.join('\n');
 }
@@ -365,7 +373,7 @@ function photoGuide(products) {
       p.files.some(isVideo) && `${p.name}-এর ভিডিও: [ভিডিও ${ref}]`,
     ].filter(Boolean).join('\n');
   });
-  return lines.length ? `\n[পণ্যের ছবি]\nকাস্টমার পণ্যের ছবি দেখতে চাইলে ছোট উত্তরের শেষে নিচের চিহ্নটা হুবহু লেখো, আসল ছবি নিজে থেকে চ্যাটে চলে যাবে। ছবির লিংক কখনো লিখবে না। ছবি না চাইলে চিহ্ন লিখবে না।\n${lines.join('\n')}` : '';
+  return lines.length ? `\n[পণ্যের ছবি]\nকাস্টমার পণ্যের ছবি দেখতে চাইলে ছোট উত্তরের শেষে নিচের চিহ্নটা হুবহু লেখো, আসল ছবি নিজে থেকে চ্যাটে চলে যাবে। ছবির লিংক কখনো লিখবে না। ছবি না চাইলে চিহ্ন লিখবে না।\n"আসল ছবি", "রিয়েল পিকচার", "শুধু পণ্যের ছবি" বা অন্য রকম ছবি চাইলে কখনো দাবি করবে না যে এগুলোই সেটা। আগে ছবি পাঠানো না হয়ে থাকলে এগুলো দাও আর বলো এখন চ্যাটে এগুলোই আছে; পাঠানো হয়ে থাকলে একই ছবি আবার নয় (চিহ্ন লিখবে না)। দুই ক্ষেত্রেই বলো ওই রকম ছবির কথা টিমকে জানাচ্ছি, প্রতিনিধি পাঠাবেন।\n${lines.join('\n')}` : '';
 }
 
 function takeMedia(text, products) {
@@ -380,7 +388,9 @@ function takeMedia(text, products) {
     for (const file of (colored.length ? colored : files).slice(0, 4)) if (!media.some((m) => m.file === file)) media.push({ file, product });
     return true;
   };
-  const left = text.normalize('NFC')
+  // The guide lists "name: [mark]"; a model that copies the whole line means only the mark.
+  const copied = products.map((p) => p.name.normalize('NFC')).filter(Boolean).reduce((t, name) => t.replaceAll(`${name}: [`, '['), text.normalize('NFC'));
+  const left = copied
     .replace(MEDIA_MARK, (mark) => { add(mark); return ''; })
     .replace(new RegExp('(\\s*:)?\\s*' + PICTURE_LINK.source, 'giu'), (all, colon) => (add('') ? (colon ? '।' : '') : all))
     .replace(/[ \t]{2,}/g, ' ').trim()
@@ -472,16 +482,16 @@ function answersTaps(conv) {
 
 // History to answer from. A customer message can carry an earlier timestamp than our
 // last reply yet have arrived after the bot had already read the thread. Those are moved
-// to the end so they count as unanswered instead of being silently skipped.
+// to right after that reply so they count as unanswered instead of being silently skipped.
 function historyToAnswer(convId) {
   const history = realHistory(convId, 40);
-  const latest = history[history.length - 1];
+  const last = history.findLastIndex((m) => m.from_page);
   const read = answered.get(convId);
-  if (!latest || !latest.from_page || latest.sender_type !== 'bot' || !read) return history;
+  if (last < 0 || history[last].sender_type !== 'bot' || !read) return history;
   const since = Date.now() - 30 * 60_000;
-  const missed = history.filter((m) => !m.from_page && !read.has(m.mid) && new Date(m.created_time).getTime() > since);
+  const missed = history.slice(0, last).filter((m) => !m.from_page && !read.has(m.mid) && new Date(m.created_time).getTime() > since);
   if (!missed.length) return history;
-  return [...history.filter((m) => !missed.includes(m)), ...missed];
+  return [...history.slice(0, last + 1).filter((m) => !missed.includes(m)), ...missed, ...history.slice(last + 1)];
 }
 
 // ---- smart agent ----
@@ -859,7 +869,9 @@ async function runAiReplyForConversation(convId) {
       console.error(`[ai:${convId}] photo send failed:`, e.message);
       noteForTeam(freshConv, `⚠️ কাস্টমার ছবি চেয়েছেন, ছবি পাঠানো যায়নি (${e.message})`);
     }
-    if (TOLD_TEAM_RE.test(replyText.normalize('NFC')) || (tier === 'low' && WILL_CONTACT_RE.test(replyText.normalize('NFC')))) {
+    if (tier === 'low' && refuses(history)) {
+      noteForTeam(freshConv, '🚫 কাস্টমার অর্ডারটা নিতে চাচ্ছেন না। কল না করে পাঠাবেন না।');
+    } else if (TOLD_TEAM_RE.test(replyText.normalize('NFC')) || (tier === 'low' && WILL_CONTACT_RE.test(replyText.normalize('NFC')))) {
       const asked = pending.map((m) => m.text || '').filter(Boolean).join(' / ').slice(0, 300);
       noteForTeam(freshConv, '📌 বট বলেছে টিমকে জানাবে। কাস্টমারের কথা: ' + asked);
     }
