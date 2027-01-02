@@ -26,6 +26,7 @@ import {
 import { broadcast } from './events.js';
 import { asksForPromise, classifyConversation, extractPhone, isSystemMessage, isTrivialMessage, mayNameDoctor, mediaKind, priceViolation, sendsToDoctor, soundsUnsure, stickersAsText, unansweredCustomerMessages } from './signals.js';
 import { AGENT_SCHEMA, DOCTOR_HINT, UNSURE_HINT, leadNote, messageForModel, planReply, teamNoteText } from './agent.js';
+import { shortHints } from './shorts.js';
 import { isBusy, whileBusy } from './busy.js';
 import { OUT_TODAY_RE, factsText, missingFields, orderNumber, orderStage, orderTotals, priceNote, productRef, receiptText, summaryHash, summaryText } from './catalog.js';
 import { applyTaps, readTaps, summaryOptions } from './flow.js';
@@ -545,7 +546,7 @@ function askAgent({ conv, ai, lead, history, shop, products, confirmed }) {
   return planReply({
     conv, lead, shop, products, draft, history, ad: adFor(conv, products),
     note: ai.systemPrompt, priceNote: ai.note, facts: ai.facts,
-    confirmed,
+    confirmed, hints: hintsFor(conv, lead, history),
     crmStage: crmStatusText(lead && lead.crm_status),
     knownPhones: [...customerTexts, lead && lead.phone, draft && draft.phone, conv.channel === 'whatsapp' ? conv.customer_id : '']
       .map((t) => extractPhone(t || '')).filter(Boolean),
@@ -584,8 +585,10 @@ export async function draftReply(conv, ai, products) {
 
 // The welcome Facebook sends by itself ("আসসালামু আলাইকুম, Rina!") is not an answer to anything.
 const WELCOME_RE = /^(?:আসসালামু আলাইকুম|হাই|hi|hello)[,\s][^\n?!]{0,60}!(?:\s*(?:please let us know|আমরা আপনাকে)[^\n]*)?$/iu;
+const withoutWelcome = (history) => history.filter((m) => !m.from_page || !WELCOME_RE.test((m.text || '').trim()));
+const hintsFor = (conv, lead, history) => shortHints(withoutWelcome(history), { selling: replyTier(conv, lead, history) === 'high' });
 function openQuestions(history) {
-  const open = unansweredCustomerMessages(history.filter((m) => !m.from_page || !WELCOME_RE.test((m.text || '').trim())));
+  const open = unansweredCustomerMessages(withoutWelcome(history));
   return new Set(open.filter((m) => m.attachments || !isTrivialMessage(m.text)).map((m) => (m.text || '').trim() || m.mid)).size;
 }
 const answerAll = (n) => (n > 1 ? `\n\n[উত্তর বাকি]\nকাস্টমারের ${n}টা মেসেজের উত্তর এখনো দেওয়া হয়নি। শুধু শেষেরটা নয়: সবগুলো মেসেজের প্রতিটা প্রশ্নের উত্তর এই এক মেসেজেই দাও, ছোট করে।` : '');
@@ -597,7 +600,7 @@ async function classicReply({ conv, ai, lead, history }) {
     provider: ai.provider,
     apiKey: ai.apiKey,
     model: ai.model,
-    systemPrompt: buildSystemInstruction(ai.systemPrompt, conv, buildOrderContext(conv, lead, history), products) + answerAll(openQuestions(history)),
+    systemPrompt: buildSystemInstruction(ai.systemPrompt, conv, buildOrderContext(conv, lead, history), products) + answerAll(openQuestions(history)) + hintsFor(conv, lead, history),
     messages: chatMessagesOf(history, products),
     guards: {
       ...guardsFor(history),

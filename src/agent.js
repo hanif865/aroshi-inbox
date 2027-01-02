@@ -8,7 +8,7 @@ import {
 import { colorOptions, sizeOptions, startOrder, summaryOptions, zoneOptions } from './flow.js';
 import { CONFIDENCE, personaText } from './persona.js';
 import { withoutLinks } from './links.js';
-import { mediaKind, unansweredCustomerMessages } from './signals.js';
+import { mediaKind, spellOut, unansweredCustomerMessages } from './signals.js';
 
 const ASK = ['none', 'size', 'color', 'zone'];
 const MEDIA = ['none', 'photos', 'video', 'guide'];
@@ -183,7 +183,7 @@ function linkText(u, names) {
 // A voice message's words are already in m.text (see realHistory in ai.js).
 export function messageForModel(m, names = new Map()) {
   // A customer's link is described, not repeated: the bot must never pass one on.
-  const parts = [(m.from_page ? m.text || '' : withoutLinks(m.text)).trim()];
+  const parts = [(m.from_page ? m.text || '' : spellOut(withoutLinks(m.text))).trim()];
   if (m.quoted) {
     const quoted = messageForModel({ ...m.quoted, quoted: null }, names).replace(/\s+/g, ' ').slice(0, 300);
     if (quoted) parts.unshift(`[যে মেসেজ টেনে লিখেছে: ${quoted}]`);
@@ -352,7 +352,7 @@ function planFrom(out, ctx) {
   return { plan, problems, details };
 }
 
-// ctx: { conv, lead, shop, note, priceNote, facts, products, draft, confirmed, crmStage, history, knownPhones }
+// ctx: { conv, lead, shop, note, priceNote, facts, products, draft, confirmed, crmStage, history, knownPhones, hints }
 // generate(systemPrompt, messages, temperature) -> raw model text
 // checkText(reply, prices) -> name of the broken writing rule, or null
 export async function planReply(ctx, { generate, checkText }) {
@@ -369,7 +369,7 @@ export async function planReply(ctx, { generate, checkText }) {
   const names = new Map(all.map((p) => [productRef(p), p.name]));
   const view = { ...ctx, products };
 
-  const systemPrompt = buildAgentPrompt(view);
+  const systemPrompt = buildAgentPrompt(view) + (ctx.hints || '');
   const messages = ctx.history
     .map((m) => ({ role: m.from_page ? 'assistant' : 'user', content: messageForModel(m, names) }))
     .filter((m) => m.content)

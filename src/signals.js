@@ -58,6 +58,11 @@ export function isTrivialMessage(text) {
   return s.length < 2;
 }
 
+// ---- short forms ----
+// "Pp" is how many customers ask the price. Left to guess, the model asks back or takes it for a size.
+const PRICE_SHORT_RE = /(?<![\p{L}\p{M}\d@./])(?:p\.?p+|পিপি)(?![\p{L}\p{M}\d@/]|\.[a-z])/giu;
+export const spellOut = (text) => String(text || '').replace(PRICE_SHORT_RE, '$& (মানে: দাম কত?)');
+
 // ---- doctors ----
 // "Ask your doctor first" under every ache loses the sale; the team calls instead. It may be said
 // to someone who brought a doctor up, or who sounds unwell right now.

@@ -43,6 +43,7 @@ globalThis.fetch = async (url, opt = {}) => {
 const db = await import('../src/db.js');
 const { cancelPendingAi, scheduleAiReply } = await import('../src/ai.js');
 const { storeMessages } = await import('../src/poller.js');
+const { spellOut } = await import('../src/signals.js');
 
 const LIKE = { mime_type: 'image/png', name: 'sticker-369239263222822', image_data: { url: 'https://scontent.xx.fbcdn.net/like.png', render_as_sticker: true, sticker_id: 369239263222822 } };
 const STICKER = { ...LIKE, name: 'sticker-1', image_data: { ...LIKE.image_data, sticker_id: 1 } };
@@ -275,6 +276,40 @@ test('a product without pictures keeps the shop note\'s address, and shows no ma
 // Tapping Facebook's ready-made questions sends several at once; only the last used to be answered.
 const openCount = () => ((replies.at(-1).messages[0].content.match(/\[উত্তর বাকি\][^\d]*(\d+)টা/) || [])[1]);
 const fromPage = (conv, text) => storeMessages(PAGE, conv, [{ id: 'p' + ++n, from: { id: PAGE }, message: text, created_time: new Date().toISOString() }], {});
+
+test('"Pp" reaches the model as the price question it is', async () => {
+  const GLOSS = ' (মানে: দাম কত?)';
+  for (const text of ['Pp', 'pp?', 'P.p', 'Ppp', 'pp plz', 'Belt koto pp', 'পিপি']) {
+    assert.ok(spellOut(text).includes(GLOSS), text);
+    assert.equal(spellOut(text).replace(GLOSS, ''), text, 'their own words stay');
+  }
+  for (const mode of ['off', 'live']) {
+    db.saveShopSettings({ agent_mode: mode });
+    thread('pp' + mode);
+    await says('pp' + mode, 'Pp');
+    assert.equal(lastTurn(), 'Pp' + GLOSS);
+    assert.match(replies.at(-1).messages[0].content, /দাম জানতে চায়/);
+    assert.equal(db.getMessages('pp' + mode, 5).find((m) => !m.from_page).text, 'Pp', 'the chat itself is not changed');
+  }
+  db.saveShopSettings({ agent_mode: 'off' });
+});
+
+test('a lone "ok" to what we said is not the end of a sale; our own list is read for them', async () => {
+  for (const mode of ['off', 'live']) {
+    db.saveShopSettings({ agent_mode: mode });
+    const id = 'sh' + mode; const rules = () => replies.at(-1).messages[0].content;
+    thread(id);
+    await says(id, 'সাইজ কি কি আছে?');
+    assert.doesNotMatch(rules(), /ছোট মেসেজের মানে/);
+    await says(id, 'ও আচ্ছা');
+    assert.match(rules(), /থেমো না/);
+  }
+  db.saveShopSettings({ agent_mode: 'off' });
+});
+
+test('words that only look like it are left alone', () => {
+  for (const text of ['apps', 'app', 'happy', 'P10', 'L', 'pp@mail.com', 'www.pp.com', 'আপু']) assert.equal(spellOut(text), text);
+});
 
 test('several questions at once: the model is told how many are open', async () => {
   db.saveShopSettings({ agent_mode: 'off' });
