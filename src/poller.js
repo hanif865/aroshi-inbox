@@ -82,10 +82,11 @@ export function storeMessages(pageId, convId, msgs, opts = {}) {
       detailsSaid(convId, { text: m.message, at: m.created_time });
       // Detect shared ad post / product card from Messenger polling if present
       const share = m.shares && Array.isArray(m.shares.data) && m.shares.data[0];
-      if (share && (share.name || share.link || share.id)) {
+      // (a thumbs-up comes as a share too, with an id and a link but no name)
+      if (share && (share.name || share.description)) {
         setConversationAdInfo(convId, {
           ad_id: share.id || '',
-          ad_title: share.name || share.description || 'Facebook Ad / Post',
+          ad_title: share.name || share.description,
           ad_url: share.link || '',
           ad_source: 'fb_share',
         });

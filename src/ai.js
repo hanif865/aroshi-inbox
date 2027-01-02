@@ -2,6 +2,7 @@
 import {
   closeOpenOrder,
   confirmOpenOrder,
+  getAd,
   getAiSettingsRaw,
   getChannelAiConfig,
   getConversation,
@@ -23,16 +24,16 @@ import {
   shopForPage,
 } from './db.js';
 import { broadcast } from './events.js';
-import { classifyConversation, extractPhone, isSystemMessage, isTrivialMessage, mediaKind, priceViolation, stickersAsText, unansweredCustomerMessages } from './signals.js';
-import { AGENT_SCHEMA, leadNote, messageForModel, planReply, teamNoteText } from './agent.js';
+import { asksForPromise, classifyConversation, extractPhone, isSystemMessage, isTrivialMessage, mediaKind, priceViolation, soundsUnsure, stickersAsText, unansweredCustomerMessages } from './signals.js';
+import { AGENT_SCHEMA, UNSURE_HINT, leadNote, messageForModel, planReply, teamNoteText } from './agent.js';
 import { isBusy, whileBusy } from './busy.js';
 import { OUT_TODAY_RE, factsText, missingFields, orderNumber, orderStage, orderTotals, priceNote, productRef, receiptText, summaryHash, summaryText } from './catalog.js';
 import { applyTaps, readTaps, summaryOptions } from './flow.js';
 import { hasButtons, noteForTeam, orderUrl, registerWaSenders, sendChoices, sendFile, sendForm, sendProductCards, sendSlides, sendText, showTyping } from './outbound.js';
 import { syncLeadToCrm } from './crm.js';
 import { generateAiText } from './llm.js';
-import { addressOnce, firstName, personaText, withoutAddress } from './persona.js';
-import { hasUnreadMedia, understandMedia } from './media.js';
+import { CONFIDENCE, addressOnce, firstName, personaText, withoutAddress } from './persona.js';
+import { adIsNew, hasUnreadMedia, learnAd, understandMedia } from './media.js';
 
 const pendingTimers = new Map(); // convId -> Timeout
 const inFlight = new Set();      // convId currently generating/sending
@@ -142,11 +143,11 @@ const BEHAVIOUR_FRAMEWORK = `# উত্তর দেওয়ার আগে
 # কীভাবে লিখবে
 - খুব কম কথায়: সাধারণত এক বাক্য, বেশি হলে দুইটা ছোট বাক্য। কয়েকটা প্রশ্ন থাকলে প্রতিটার জন্য কয়েকটা শব্দ বা একটা ছোট বাক্য। শুধু যা জিজ্ঞেস করেছে তার উত্তর; না চাইলে বাড়তি তথ্য বা প্রতিবার অর্ডারের আমন্ত্রণ জুড়ে দেবে না।
 - ইনবক্সে মানুষ যেভাবে লেখে সেভাবে, সহজ করে। ভরাট কথা নয় ("বুঝতে পারছি", "আমি সাহায্য করতে প্রস্তুত")। একই কথা দুইবার নয়।
-- কাস্টমারের ভাষায় (বাংলিশে লিখলে বাংলিশে)। হেডিং, বুলেট নয়। ইমোজি কম। একবারে একটাই প্রশ্ন।
+- কাস্টমারের ভাষায় (বাংলিশে লিখলে পুরোটা বাংলিশে, এক শব্দে দুই রকম অক্ষর নয়)। হেডিং, বুলেট নয়। ইমোজি কম। একবারে একটাই প্রশ্ন।
 
 # সত্য তথ্য
 - দাম, সাইজ, রং, ডেলিভারি শুধু [শপের তথ্য] ও [প্রোডাক্ট] থেকে। দুটোতে না মিললে [প্রোডাক্ট] সঠিক।
-- সেখানে না থাকলে বানাবে না, বলো একজন প্রতিনিধি জেনে জানাবে। ঘণ্টা ধরে ডেলিভারির সময়, ভিডিও কল, ছাড়, উপহার বা অন্য কিছুর কথা নিজে থেকে দেবে না।
+- সেখানে না থাকলে বানাবে না। ঘণ্টা ধরে ডেলিভারির সময়, ভিডিও কল, ছাড়, উপহার বা অন্য কিছুর কথা নিজে থেকে দেবে না।
 - দাম কখন বলবে তার নিয়ম [শপের তথ্য]-এ থাকলে সেটাই মানো; না থাকলে দাম জিজ্ঞেস করলে সরাসরি বলো। নিয়মে দাম তখনই বলা না গেলেও বাকি প্রশ্নগুলোর উত্তর আগে দাও।
 
 # ভয়েস, ছবি ও স্টিকার
@@ -158,8 +159,6 @@ const BEHAVIOUR_FRAMEWORK = `# উত্তর দেওয়ার আগে
 # শরীর ও স্বাস্থ্য (সবচেয়ে জরুরি)
 - ব্যবহার করে ব্যথা, চুলকানি, শ্বাসকষ্ট বা যেকোনো অসুবিধার কথা বললে ব্যবহার চালিয়ে যেতে বলবে না, ধন্যবাদ বা বিক্রির কথাও নয়। বলো আপাতত ব্যবহার বন্ধ রাখতে, কষ্ট বেশি হলে ডাক্তার দেখাতে, আর একজন প্রতিনিধি যোগাযোগ করবে।
 - গর্ভবতী, সদ্য বাচ্চা হয়েছে, অপারেশন বা কোনো রোগ থাকলে নিজে পরামর্শ দেবে না: আগে ডাক্তারকে জিজ্ঞেস করতে বলো।
-- রোগ সারবে, চর্বি কমবেই বা কোনো ক্ষতি নেই, এমন নিশ্চয়তা নয়।
-- "ভালো হবে তো?", "কাজ করবে তো?" জিজ্ঞেস করলে শুধু "নিশ্চিত বলা যায় না" বলে থামবে না: আগে বলো নিয়মমতো ব্যবহার করলে তার সমস্যায় কী সাহায্য করে, তারপর ছোট করে একবার, ফল একেকজনের একেক রকম। এটা একবার বলা হয়ে গেলে আবার বলবে না।
 
 # নতুন কাস্টমার (মোড = নতুন বিক্রি)
 - "হ", "জি" মানে আমাদের আগের প্রশ্নের জবাব: সেই প্রশ্ন ধরে এগোও। কিছু জানার আছে কি না তার জবাব হলে জিজ্ঞেস করো কী জানতে চায়।
@@ -225,7 +224,7 @@ const COMPLAINT_HANDOFF = 'এই ব্যাপারটা আমি ঠি�
 const HEALTH_HANDOFF = 'আপাতত এটা আর ব্যবহার করবেন না। কষ্ট বেশি হলে বা না কমলে ডাক্তার দেখান। আমাদের একজন প্রতিনিধি একটু পরেই আপনার সাথে যোগাযোগ করবেন।';
 // The bot promised that a person will look at it, so a person has to hear of it.
 const TOLD_TEAM_RE = /টিমকে\s*(জানা|বলে)|(যাচাই\s*করে|জেনে)\s*(জানাব|বলব)|team\s*ke\s*(jana|bol)/iu;
-const WILL_CONTACT_RE = /প্রতিনিধি[^।]{0,40}যোগাযোগ|protinidhi[^.]{0,40}jogajog/iu;
+const WILL_CONTACT_RE = /প্রতিনিধি[^।]{0,40}(?:যোগাযোগ|বলে\s*দেবে|জানিয়ে\s*দেবে|জানাবে)|protinidhi[^.]{0,40}jogajog/iu;
 // The customer does not want it (any more): "নিব না", "বেল নিমু না", "lagbe na".
 const REFUSES_RE = /(?:^|[\s,।.])(?:নিব|নেব|নিবো|নেবো|নিমু|লাগবে|লাগব|নিতে চাই|nib|nibo|nebo|nimu|lagbe|lagbo|nite chai)\s*(?:না|na)(?![\p{L}\p{M}])/iu;
 const refuses = (history) => unansweredCustomerMessages(history).some((m) => REFUSES_RE.test((m.text || '').normalize('NFC')));
@@ -257,12 +256,13 @@ function similarity(a, b) {
 }
 
 // Returns a short reason string if the reply breaks a rule, else null.
-export function guardViolation(reply, { priorPageReplies = [], hasPriorPageMsg = false, prices = {} } = {}) {
+export function guardViolation(reply, { priorPageReplies = [], hasPriorPageMsg = false, prices = {}, confident = false, promiseAsked = false } = {}) {
   const r = (reply || '').trim();
   if (!r) return 'empty';
   if (BANNED_RE.test(r)) return 'banned-word';
   const priceIssue = priceViolation(r, prices);
   if (priceIssue) return priceIssue;
+  if (confident && soundsUnsure(r, { promiseAsked })) return 'unsure';
   if ((r.match(/[?？]/g) || []).length > 1) return 'multi-question';
   if (hasPriorPageMsg && SALAM_RE.test(r)) return 'repeat-salam';
   for (const prev of priorPageReplies) {
@@ -284,9 +284,11 @@ function priorPageReplies(history, n = 2) {
 async function generateReplyWithGuards({ provider, apiKey, model, systemPrompt, messages, guards }) {
   const temps = [0.6, 0.85, 0.95];
   let usable = '';
+  let hint = [];
   for (const temperature of temps) {
-    const text = await generateAiText({ provider, apiKey, model, systemPrompt, messages, temperature });
+    const text = await generateAiText({ provider, apiKey, model, systemPrompt, messages: [...messages, ...hint], temperature });
     const issue = guardViolation(text, guards);
+    hint = issue === 'unsure' ? [{ role: 'user', content: `[ভেতরের নোট, কাস্টমারের মেসেজ নয়] এই উত্তরটা পাঠানো হয়নি: "${text}"। কারণ: ${UNSURE_HINT}। শুধু ঠিক করা উত্তরটা লেখো।` }] : [];
     if (!issue) return { text, priceUnsure: false };
     if (issue !== 'bad-price') usable = text;
   }
@@ -398,8 +400,24 @@ function takeMedia(text, products) {
   return { text: /[\p{L}\p{N}]/u.test(left) ? left : media.length ? 'এই যে, দেখুন।' : left, media };
 }
 
+// The ad the customer came from, in words. Without a picture to go by: a shop that sells one
+// thing advertises that thing.
+function adFor(conv, products) {
+  if (!conv.ad_id && !conv.ad_title) return null;
+  const ad = conv.ad_id && getAd(conv.ad_id);
+  const shown = ad ? products.filter((p) => ad.product_ids.includes(p.id)) : products.length === 1 ? products : [];
+  const text = [
+    'আমাদের বিজ্ঞাপন দেখে লিখেছে।',
+    shown.length && `বিজ্ঞাপনের পণ্য: ${shown.map((p) => `${productRef(p)} ${p.name}`).join(', ')}।`,
+    ad && ad.seen && `বিজ্ঞাপনে যা আছে: ${ad.seen}`,
+    ad && ad.written && `বিজ্ঞাপনের লেখা: "${ad.written}"`,
+    !ad && !shown.length && conv.ad_title && `বিজ্ঞাপনের নাম: ${conv.ad_title}`,
+  ].filter(Boolean).join(' ');
+  return { text, refs: shown.map(productRef) };
+}
+
 function buildSystemInstruction(basePrompt, conv, orderCtxText, products = []) {
-  const lines = [personaText(shopForPage(conv && conv.page_id).shop_name), BEHAVIOUR_FRAMEWORK];
+  const lines = [personaText(shopForPage(conv && conv.page_id).shop_name), BEHAVIOUR_FRAMEWORK, '\n' + CONFIDENCE];
 
   const note = (basePrompt || '').trim();
   if (note) lines.push('\n' + (note.startsWith('[') ? note : '[শপের তথ্য]\n' + note));
@@ -412,10 +430,9 @@ function buildSystemInstruction(basePrompt, conv, orderCtxText, products = []) {
       ctx.push(`নাম: ${conv.customer_name}`);
     }
     if (conv.channel) ctx.push(`চ্যানেল: ${{ whatsapp: 'WhatsApp', tiktok: 'TikTok' }[conv.channel] || 'Facebook Messenger'}`);
-    if (conv.ad_title || conv.ad_id) {
-      ctx.push(`কাস্টমার এই অ্যাড দেখে নক করেছে: ${conv.ad_title || ''}${conv.ad_id ? ` (Ad ID: ${conv.ad_id})` : ''}`);
-    }
-    if (ctx.length) lines.push('\n[কাস্টমার কনটেক্সট]\n' + ctx.join('\n'));
+    const ad = adFor(conv, products);
+    if (ad) ctx.push(ad.text);
+    if (ctx.length) lines.push('\n[কাস্টমার]\n' + ctx.join('\n'));
   }
 
   if (orderCtxText) lines.push('\n' + orderCtxText);
@@ -524,7 +541,7 @@ function askAgent({ conv, ai, lead, history, shop, products, confirmed }) {
   const draft = getOpenOrder(conv.id);
   const customerTexts = history.filter((m) => !m.from_page).map((m) => m.text || '');
   return planReply({
-    conv, lead, shop, products, draft, history,
+    conv, lead, shop, products, draft, history, ad: adFor(conv, products),
     note: ai.systemPrompt, priceNote: ai.note, facts: ai.facts,
     confirmed,
     crmStage: crmStatusText(lead && lead.crm_status),
@@ -541,6 +558,8 @@ function askAgent({ conv, ai, lead, history, shop, products, confirmed }) {
 const guardsFor = (history) => ({
   priorPageReplies: priorPageReplies(history, 2),
   hasPriorPageMsg: history.some((m) => m.from_page),
+  confident: true,
+  promiseAsked: unansweredCustomerMessages(history).some((m) => asksForPromise(m.text)),
 });
 
 const addressed = (conv, plan) => (plan.callAs || conv.call_as ? addressOnce(plan.text, getPageTexts(conv.id)) : withoutAddress(plan.text));
@@ -784,6 +803,7 @@ async function runAiReplyForConversation(convId) {
       history = historyToAnswer(convId);
       if (!history.length || history[history.length - 1].from_page) { recordAiStatus(convId, 'idle'); return; }
     }
+    if (!tapped && adIsNew(conv)) await learnAd(conv, check, productsForPage(conv.page_id));
     const read = new Set(history.map((m) => m.mid));
     const repliedMeanwhile = () => realHistory(convId, 10).some((m) => m.from_page && !read.has(m.mid));
 

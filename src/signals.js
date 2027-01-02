@@ -72,6 +72,17 @@ const ALREADY_ORDERED_RE = rx([
 ].join('|'));
 
 // Complaint / cancel / refund / defective wording.
+// Words of doubt that lose the sale. Only the first group is ever needed: for someone who asks
+// outright for a guarantee.
+const NO_PROMISE_RE = rx('একেক\\s*(জন|রকম)|এক\\s+এক\\s*(জন|রকম)|সবার\\s+(ক্ষেত্রে\\s+)?(এক\\s*রকম|সমান)|(নিশ্চিত|নিশ্চয়তা)\\s*(ভাবে|করে)?\\s*(বলা|বলতে|নই|নয়|না|নেই)|ekek\\s*(jon|rokom)|nis+h?[ch]*it\\s*(na|noy|noi|bola)');
+const DOUBT_RE = rx('নিশ্চিত\\s*(কোনো\\s*)?তথ্য\\s*নেই|নিশ্চিত\\s*(বলতে\\s*পার|নই)|জানা\\s*নেই|জেনে\\s*(নিয়ে\\s*)?জানা|আমাদের\\s+\\S+(ের|র)\\s+মতো(?!ই)|jene\\s*jana');
+const ASKS_PROMISE_RE = rx('গ্যারান্টি|গেরান্টি|গ্যারান্টী|guarant|garant|geranti|ওয়ারেন্টি|warrant|(100|১০০)\\s*%|নিশ্চিত|শিওর|shure|sure\\b|কত\\s*(টুকু|টা|ইঞ্চি|কেজি)\\s*কম');
+export const asksForPromise = (text) => ASKS_PROMISE_RE.test(String(text || '').normalize('NFC'));
+export const soundsUnsure = (text, { promiseAsked = false } = {}) => {
+  const t = String(text || '').normalize('NFC');
+  return DOUBT_RE.test(t) || (!promiseAsked && NO_PROMISE_RE.test(t));
+};
+
 const COMPLAINT_RE = rx('(চেঞ্জ|change\\b|পরিবর্তন|রিটার্ন|return\\b|ফেরত|বাতিল|cancel|ক্যান্সেল|নষ্ট|কাজ\\s*কর(ে|ছে)?\\s*না|কাজ\\s*হয়\\s*নি|কাজ\\s*হচ্ছে\\s*না|অভিযোগ|ভাঙ্গা|ভাঙা|টাকা\\s*(বেশি|কেটে|নিল|নিয়ে|ফেরত)|বেশি\\s*টাকা|প্রতারণা|ঠকা|refund|নকল\\s*(দিয়|পাঠা|মাল|পণ্য))');
 
 // ---- harm from using the product ----

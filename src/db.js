@@ -203,6 +203,15 @@ CREATE TABLE IF NOT EXISTS shop_settings (
 );
 INSERT OR IGNORE INTO shop_settings (id) VALUES (1);
 
+CREATE TABLE IF NOT EXISTS ads (
+  id          TEXT PRIMARY KEY,
+  page_id     TEXT,
+  seen        TEXT DEFAULT '',
+  written     TEXT DEFAULT '',
+  product_ids TEXT DEFAULT '[]',
+  updated_at  TEXT
+);
+
 CREATE TABLE IF NOT EXISTS fb_posts (
   id          TEXT PRIMARY KEY,
   page_id     TEXT,
@@ -1389,6 +1398,12 @@ export function deleteProduct(id) {
 
 // ---- Facebook posts and their comments ----
 const withProducts = (r) => (r ? { ...r, product_ids: safeParse(r.product_ids || '[]') || [] } : null);
+
+export const getAd = (id) => withProducts(db.prepare(`SELECT * FROM ads WHERE id = ?`).get(String(id)));
+export function saveAd(ad) {
+  db.prepare(`INSERT OR REPLACE INTO ads (id, page_id, seen, written, product_ids, updated_at) VALUES (@id, @page_id, @seen, @written, @product_ids, @now)`)
+    .run({ ...ad, product_ids: JSON.stringify(ad.product_ids), now: new Date().toISOString() });
+}
 
 export function getPost(id) {
   return withProducts(db.prepare(`SELECT * FROM fb_posts WHERE id = ?`).get(String(id)));

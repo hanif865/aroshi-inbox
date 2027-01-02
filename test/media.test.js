@@ -115,14 +115,14 @@ test('a picture is compared with the catalogue photos', async () => {
   assert.deepEqual(db.getMessage(mid).understood[0].refs, ['P' + belt.id]);
   const parts = looks[0].messages[1].content;
   assert.equal(parts.filter((p) => p.type === 'image_url').length, 2, "the customer's picture and the belt's photo");
-  assert.match(lastTurn(), new RegExp(`ক্যাটালগের এই পণ্য: P${belt.id} স্লিমিং বেল্ট`));
+  assert.match(lastTurn(), new RegExp(`আমাদের এই পণ্য: P${belt.id} স্লিমিং বেল্ট`));
 });
 
-test('a similar picture is called similar, and no match shows no product', async () => {
+test('a similar picture is something the shop has, and no match shows no product', async () => {
   thread('p2');
   look = { seen: 'লাল গাউন', match: 'similar', products: ['P' + gown.id] };
   await says('p2', '', { files: [picture] });
-  assert.match(lastTurn(), /হুবহু এটা ক্যাটালগে নেই, কাছাকাছি: P\d+ গাউন/);
+  assert.match(lastTurn(), /এই ধরনের পণ্য আমাদের আছে: P\d+ গাউন/);
   answer = { reply: 'এটা আমাদের কাছে নেই, কী খুঁজছেন?' };
   look = { seen: 'জুতা', match: 'exact', products: ['P999'] };
   await says('p2', '', { files: [picture] });
