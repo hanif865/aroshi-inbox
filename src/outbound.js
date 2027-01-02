@@ -5,6 +5,7 @@ import path from 'node:path';
 import { getPageById, getShopSettings, incrementLocalUnread, insertMessageIfNew, touchConversationOnSend } from './db.js';
 import { sendCardsMessage, sendLinkButton, sendMediaMessage, sendSenderAction, sendTextMessage } from './graph.js';
 import { broadcast } from './events.js';
+import { noteSent } from './usage.js';
 import { registerOwnSend } from './ownSends.js';
 import { DETAILS_TITLE, WANT_TITLE, availableSizes, bn, priceText } from './catalog.js';
 
@@ -45,6 +46,7 @@ function record(conv, result, { text = '', attachments = null, preview = text })
     created_time: new Date().toISOString(),
   };
   insertMessageIfNew({ ...msg, attachments: attachments && JSON.stringify(attachments) });
+  noteSent(msg.mid);
   touchConversationOnSend(conv.id, preview, msg.created_time);
   broadcast('message', {
     conversation_id: conv.id,

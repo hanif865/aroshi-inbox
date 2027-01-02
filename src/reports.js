@@ -5,9 +5,9 @@ import { getReportRows, listAnswers, listProducts, shopForPage } from './db.js';
 const DAYS = [7, 30, 90];
 // Days as the shop sees them, wherever the server is.
 const TZ = process.env.SHOP_TZ || 'Asia/Dhaka';
-const dayOf = (iso) => new Date(iso).toLocaleDateString('en-CA', { timeZone: TZ });
+export const dayOf = (iso) => new Date(iso).toLocaleDateString('en-CA', { timeZone: TZ });
 // The moment a day begins there. `wall` is that clock read as if it were UTC.
-function startOf(date) {
+export function startOf(date) {
   const utc = Date.parse(date + 'T00:00:00Z');
   const wall = Date.parse(new Date(utc).toLocaleString('sv-SE', { timeZone: TZ }).replace(' ', 'T') + 'Z');
   return new Date(utc - (wall - utc)).toISOString();

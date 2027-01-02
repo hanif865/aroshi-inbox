@@ -82,7 +82,7 @@ CREATE TABLE IF NOT EXISTS users (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   username      TEXT NOT NULL UNIQUE,
   name          TEXT NOT NULL,
-  role          TEXT NOT NULL,       -- admin | staff
+  role          TEXT NOT NULL,       -- super | admin | staff
   pass_hash     TEXT NOT NULL,
   session_key   TEXT NOT NULL,       -- renewed to end every open session of the account
   active        INTEGER NOT NULL DEFAULT 1,
@@ -91,6 +91,24 @@ CREATE TABLE IF NOT EXISTS users (
   created_at    TEXT,
   last_login_at TEXT
 );
+CREATE TABLE IF NOT EXISTS ai_usage (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  at              TEXT NOT NULL,
+  turn            TEXT NOT NULL,      -- calls made for the same piece of work
+  conversation_id TEXT DEFAULT '',
+  mid             TEXT,               -- the message that was sent in the end
+  kind            TEXT NOT NULL,      -- reply | picture | voice | details | comment | assist | test | other
+  model           TEXT NOT NULL,
+  input           INTEGER DEFAULT 0,  -- tokens read, those cached or written included
+  cached          INTEGER DEFAULT 0,
+  written         INTEGER DEFAULT 0,
+  output          INTEGER DEFAULT 0,  -- tokens written, thinking included
+  thinking        INTEGER DEFAULT 0,
+  seconds         REAL DEFAULT 0,     -- of sound
+  usd             REAL                -- null when the model's price is not known
+);
+CREATE INDEX IF NOT EXISTS idx_usage_at ON ai_usage (at);
+CREATE INDEX IF NOT EXISTS idx_usage_turn ON ai_usage (turn);
 CREATE TABLE IF NOT EXISTS answers (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   question   TEXT NOT NULL,
@@ -297,6 +315,7 @@ ensureColumn('products', 'stock', "TEXT DEFAULT '{}'");        // "size|colour" 
 ensureColumn('messages', 'staff', 'TEXT');       // name of the staff member who wrote it here
 ensureColumn('messages', 'reply_to', 'TEXT');    // mid of the message the customer replied to
 ensureColumn('products', 'related', "TEXT DEFAULT '[]'");        // ids of products that go with this one
+ensureColumn('shop_settings', 'usd_rate', 'REAL DEFAULT 135'); // taka for a dollar, for the cost page
 ensureColumn('shop_settings', 'comment_mode', "TEXT DEFAULT 'off'"); // off | review | auto
 ensureColumn('leads', 'page_id', 'TEXT');
 ensureColumn('leads', 'channel', "TEXT DEFAULT 'messenger'");
@@ -1305,6 +1324,13 @@ export function saveShopSettings(f = {}) {
   return getShopSettings();
 }
 
+export const getUsdRate = () => getShopSettings().usd_rate;
+export function saveUsdRate(v) {
+  const rate = toNumber(v);
+  if (!(rate >= 1 && rate <= 1000)) throw new Error('এক ডলারে কত টাকা, সংখ্যায় লিখুন');
+  db.prepare(`UPDATE shop_settings SET usd_rate = ? WHERE id = 1`).run(rate);
+}
+
 // What still blocks the smart agent from being switched on.
 export function agentMissing(shop = getShopSettings()) {
   const out = [];
@@ -1589,6 +1615,26 @@ export function getReportRows(since) {
       AND m.sender_type = 'system' AND m.text LIKE '❓%' AND m.mid NOT IN (SELECT mid FROM answers) ORDER BY m.created_time DESC LIMIT 30`).all(since),
   };
 }
+
+// ---- what the AI costs (counted in usage.js) ----
+export function addUsage(u) {
+  db.prepare(`INSERT INTO ai_usage (at, turn, conversation_id, kind, model, input, cached, written, output, thinking, seconds, usd)
+    VALUES (@at, @turn, @conversation_id, @kind, @model, @input, @cached, @written, @output, @thinking, @seconds, @usd)`).run({ ...u, at: new Date().toISOString() });
+}
+export const claimUsage = (turn, mid) => db.prepare(`UPDATE ai_usage SET mid = ? WHERE turn = ? AND mid IS NULL`).run(mid, turn);
+export const getUsage = (since) => ({
+  rows: db.prepare(`SELECT at, conversation_id, mid, kind, model, usd FROM ai_usage WHERE at >= ?`).all(since),
+  first: db.prepare(`SELECT MIN(at) AS at FROM ai_usage`).get().at,
+});
+// Newest first, one row for each message. `before` is the last one already shown.
+export const getUsageMessages = (since, before, limit) => db.prepare(`
+  SELECT u.*, m.text, m.created_time, c.customer_name AS name FROM (
+    SELECT MIN(id) AS id, mid, conversation_id, MAX(at) AS at, COUNT(*) AS calls, GROUP_CONCAT(DISTINCT kind) AS kinds, GROUP_CONCAT(DISTINCT model) AS models,
+      SUM(kind = 'reply') AS drafts, SUM(input) AS input, SUM(cached) AS cached, SUM(output) AS output, SUM(thinking) AS thinking, SUM(seconds) AS seconds,
+      CASE WHEN COUNT(usd) = COUNT(*) THEN SUM(usd) END AS usd
+    FROM ai_usage WHERE at >= @since AND mid IS NOT NULL AND kind <> 'test'
+    GROUP BY mid HAVING @before IS NULL OR MIN(id) < @before ORDER BY MIN(id) DESC LIMIT @limit
+  ) u LEFT JOIN messages m ON m.mid = u.mid LEFT JOIN conversations c ON c.id = u.conversation_id ORDER BY u.id DESC`).all({ since, before, limit });
 export const copyDatabase = (file) => db.backup(file);
 export const closeDatabase = () => db.close();
 
@@ -1612,6 +1658,7 @@ export const listUsers = () => db.prepare(`SELECT * FROM users ORDER BY owner DE
 export const getUser = (id) => db.prepare(`SELECT * FROM users WHERE id = ?`).get(Number(id) || 0);
 export const getUserByName = (username) => db.prepare(`SELECT * FROM users WHERE username = ?`).get(username);
 export const getOwner = () => db.prepare(`SELECT * FROM users WHERE owner = 1`).get();
+export const getSuper = () => db.prepare(`SELECT * FROM users WHERE role = 'super'`).get();
 export const touchLogin = (id) => db.prepare(`UPDATE users SET last_login_at = ? WHERE id = ?`).run(new Date().toISOString(), id);
 
 export function addUser({ username, name, role, pass_hash, session_key, owner = 0, env_hash = '' }) {

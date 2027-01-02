@@ -32,14 +32,18 @@ function renderReport(r) {
 }
 
 function tiles(r) {
-  const wrap = el('dl', 'report-tiles');
   const answered = r.replies.bot + r.replies.admin;
-  const list = [
+  return tileList([
     ['বিক্রি', taka(r.sales), r.orders ? `গড়ে ${taka(r.average)} প্রতি অর্ডার` : 'চ্যাট থেকে নেওয়া অর্ডার'],
     ['অর্ডার', count(r.orders), r.customers ? `${count(Math.round((r.orders / r.customers) * 100))}% ক্রেতা অর্ডার করেছেন` : ''],
     ['লিখেছেন', `${count(r.customers)} জন`, 'সব চ্যানেল মিলিয়ে'],
     ['বট উত্তর দিয়েছে', answered ? `${count(Math.round((r.replies.bot / answered) * 100))}%` : '–', `বট ${count(r.replies.bot)}টা, টিম ${count(r.replies.admin)}টা`],
-  ];
+  ]);
+}
+
+// Figures side by side: [name, value, note].
+function tileList(list) {
+  const wrap = el('dl', 'report-tiles');
   for (const [name, value, note] of list) {
     const d = el('div', 'report-tile');
     d.append(el('dt', null, name), el('dd', 'report-value', value), el('dd', 'report-note', note));
@@ -55,25 +59,32 @@ function card(title) {
 }
 
 function dailyChart(r) {
-  const s = card('দিনে কয়টা অর্ডার');
-  if (!r.orders) { s.appendChild(el('p', 'muted', 'এই সময়ে চ্যাট থেকে কোনো অর্ডার হয়নি।')); return s; }
-  const top = Math.max(...r.daily.map((d) => d.orders));
-  const say = (d) => `${shortDay(d.date)}: ${count(d.orders)}টা অর্ডার, ${taka(d.sales)}`;
-  const tip = el('p', 'report-tip', say(r.daily.filter((d) => d.orders).at(-1) || r.daily.at(-1)));
+  return dayBars('দিনে কয়টা অর্ডার', r.daily, {
+    of: (d) => d.orders, label: count, empty: 'এই সময়ে চ্যাট থেকে কোনো অর্ডার হয়নি।',
+    say: (d) => `${shortDay(d.date)}: ${count(d.orders)}টা অর্ডার, ${taka(d.sales)}`,
+  });
+}
+
+// A bar for each day; the line above tells the numbers of the one pointed at.
+function dayBars(title, daily, { of, label, say, empty }) {
+  const s = card(title);
+  const top = Math.max(...daily.map(of));
+  if (!top) { s.appendChild(el('p', 'muted', empty)); return s; }
+  const tip = el('p', 'report-tip', say(daily.filter(of).at(-1)));
   const plot = el('div', 'report-plot');
-  for (const d of r.daily) {
+  for (const d of daily) {
     const col = el('button', 'report-col');
     col.type = 'button';
     col.setAttribute('aria-label', say(d));
     const bar = el('span', 'report-bar');
-    bar.style.height = d.orders ? `max(4px, ${(d.orders / top) * 100}%)` : '0';
+    bar.style.height = of(d) ? `max(4px, ${(of(d) / top) * 100}%)` : '0';
     col.appendChild(bar);
-    if (d.orders === top) bar.appendChild(el('span', 'report-top', count(top)));
+    if (of(d) === top) bar.appendChild(el('span', 'report-top', label(top)));
     for (const ev of ['pointerenter', 'focus', 'click']) col.addEventListener(ev, () => { tip.textContent = say(d); });
     plot.appendChild(col);
   }
   const axis = el('div', 'report-axis');
-  axis.append(el('span', null, shortDay(r.daily[0].date)), el('span', null, 'আজ'));
+  axis.append(el('span', null, shortDay(daily[0].date)), el('span', null, 'আজ'));
   s.append(tip, plot, axis);
   return s;
 }

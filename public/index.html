@@ -103,6 +103,12 @@
           </svg>
           <span class="tl">রিপোর্ট</span>
         </button>
+        <button data-tab="cost" class="tab" data-super>
+          <svg class="ti-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/><path d="M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/>
+          </svg>
+          <span class="tl">খরচ</span>
+        </button>
       </nav>
 
       <div class="topbar-right">
@@ -322,6 +328,21 @@
           </div>
         </div>
         <div id="reportBody" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <!-- What the AI costs, super admin only (cost.js) -->
+    <section id="tab-cost" class="tabpane hidden">
+      <div class="channels-page report">
+        <div class="report-head">
+          <h2>AI-এর খরচ</h2>
+          <div class="filter-chips" id="costDays" role="group" aria-label="কত দিনের হিসাব">
+            <button type="button" class="chip active" data-days="1" aria-pressed="true">আজ</button>
+            <button type="button" class="chip" data-days="7" aria-pressed="false">৭ দিন</button>
+            <button type="button" class="chip" data-days="30" aria-pressed="false">৩০ দিন</button>
+          </div>
+        </div>
+        <div id="costBody"></div>
       </div>
     </section>
 
@@ -799,6 +820,7 @@
   <script src="comments.js"></script>
   <script src="desk.js"></script>
   <script src="report.js"></script>
+  <script src="cost.js"></script>
   <script src="account.js"></script>
   <script src="app.js"></script>
   <script src="theme-toggle.js"></script>

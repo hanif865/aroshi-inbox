@@ -2724,8 +2724,8 @@ html[data-theme="dark"] .channel-section-head h2 { color: var(--text); }
 /* ===== Report tab (report.js) ===== */
 .report-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
 .report-head h2 { margin: 0; }
-#reportBody { display: grid; gap: 14px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-#reportBody > * { margin: 0; min-width: 0; }
+#reportBody, #costBody { display: grid; gap: 14px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#reportBody > *, #costBody > * { margin: 0; min-width: 0; }
 .report-tiles, #reportBody > p, .report-card:nth-of-type(1), .report-card:nth-last-child(-n+2) { grid-column: 1 / -1; }
 .report-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
 .report-tile { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 16px; min-width: 0; }
@@ -2739,7 +2739,9 @@ html[data-theme="dark"] .channel-section-head h2 { color: var(--text); }
 .report-col { flex: 1 1 0; min-width: 0; height: 100%; padding: 0 1px; border: 0; background: none; display: flex; align-items: flex-end; justify-content: center; cursor: pointer; }
 .report-bar { position: relative; width: 100%; max-width: 28px; background: var(--accent); border-radius: 4px 4px 0 0; }
 .report-col:hover, .report-col:focus-visible { background: var(--hover); }
-.report-top { position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); font-size: 13px; font-weight: 700; color: var(--text); }
+.report-top { position: absolute; white-space: nowrap; bottom: 100%; left: 50%; transform: translateX(-50%); font-size: 13px; font-weight: 700; color: var(--text); }
+/* With a bar for every day of a month, the words above the last ones stay inside the card. */
+.report-col:nth-child(n+27) .report-top { left: auto; right: 0; transform: none; }
 .report-axis { display: flex; justify-content: space-between; margin-top: 6px; font-size: 13px; color: var(--muted); }
 .report-rank, .report-questions { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
 .report-rank li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; font-size: 14px; }
@@ -2752,7 +2754,7 @@ html[data-theme="dark"] .channel-section-head h2 { color: var(--text); }
 .report-question > button { width: 100%; min-height: 48px; padding: 10px 4px; border: 0; background: none; color: var(--text); font: inherit; text-align: left; display: grid; cursor: pointer; overflow-wrap: anywhere; }
 .report-question > button:hover { color: var(--accent-700); }
 @media (max-width: 760px) {
-  #reportBody { grid-template-columns: minmax(0, 1fr); }
+  #reportBody, #costBody { grid-template-columns: minmax(0, 1fr); }
   .report-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .report-value { font-size: 23px; }
 }
@@ -2771,6 +2773,35 @@ html[data-theme="dark"] .pill.due { background: #3a2a0c; color: #ffd488; border-
 .report-taught > div { flex: 1; min-width: 0; }
 .report-taught p { margin: 2px 0 0; color: var(--text-sec); }
 .report-taught .ghost { flex-shrink: 0; }
+
+/* ===== What the AI costs (cost.js) ===== */
+#app:not(.super) [data-super] { display: none !important; }
+#costBody > .report-card { grid-column: auto; }
+#costBody > p, #costBody > .cost-days, #costBody > .cost-messages { grid-column: 1 / -1; }
+.cost-note { padding: 12px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text-sec); font-size: 14px; }
+.cost-messages > p { margin: 0 0 12px; font-size: 14px; max-width: 75ch; }
+.cost-messages > .ghost { margin-top: 12px; }
+.cost-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.cost-table th { padding: 8px 10px; text-align: right; font-weight: 600; color: var(--muted); white-space: nowrap; }
+.cost-table th:first-child { padding-left: 0; text-align: left; }
+.cost-table td { padding: 12px 10px; border-top: 1px solid var(--line); vertical-align: top; }
+.cost-table td:first-child { padding-left: 0; }
+.cost-who { overflow-wrap: anywhere; }
+.cost-who p { margin: 4px 0 0; color: var(--text-sec); }
+.cost-open { min-height: 28px; margin-right: 8px; padding: 0; border: 0; background: none; color: var(--accent-700); font: inherit; font-weight: 700; text-align: left; cursor: pointer; }
+.cost-open:hover { text-decoration: underline; }
+.cost-n { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cost-n small { display: block; font-size: 13px; }
+.cost-price { font-weight: 700; }
+@media (max-width: 760px) {
+  .cost-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .cost-table, .cost-table tbody { display: block; }
+  .cost-table tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+  .cost-table td { padding: 0; border: 0; }
+  .cost-who { grid-column: 1 / -1; }
+  .cost-n { text-align: left; white-space: normal; }
+  .cost-n::before { content: attr(data-name); display: block; font-size: 13px; font-weight: 400; color: var(--muted); }
+}
 
 /* ===== Accounts (account.js) ===== */
 #app.staff [data-admin] { display: none !important; }

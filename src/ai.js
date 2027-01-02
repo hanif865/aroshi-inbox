@@ -32,6 +32,7 @@ import { applyTaps, readTaps, summaryOptions } from './flow.js';
 import { hasButtons, noteForTeam, orderUrl, registerWaSenders, sendChoices, sendFile, sendForm, sendProductCards, sendSlides, sendText, showTyping } from './outbound.js';
 import { syncLeadToCrm } from './crm.js';
 import { generateAiText } from './llm.js';
+import { payFor } from './usage.js';
 import { CONFIDENCE, addressOnce, firstName, personaText, withoutAddress } from './persona.js';
 import { adIsNew, hasUnreadMedia, learnAd, understandMedia } from './media.js';
 
@@ -479,7 +480,7 @@ export function scheduleAiReply(convId) {
   const delayMs = tapped ? TAP_DELAY_MS : conv.channel === 'practice' ? 1500 : replyDelayMs(conv, lead, recent, check.settings);
   const timer = setTimeout(() => {
     pendingTimers.delete(convId);
-    runAiReplyForConversation(convId).catch((e) => {
+    payFor('reply', conv, () => runAiReplyForConversation(convId)).catch((e) => {
       console.error(`[ai:${convId}] reply error:`, e.message);
     });
   }, delayMs);

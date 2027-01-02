@@ -12,6 +12,7 @@ import { deliveryCharge, money, priceNote, priceText, productRef, searchProducts
 import { broadcast } from './events.js';
 import { fetchPost, replyToComment, sendPrivateReply } from './graph.js';
 import { generateAiText } from './llm.js';
+import { payFor } from './usage.js';
 import { imageFromUrl, matchPicture } from './media.js';
 import { cardsOf, priceList, publicCards } from './outbound.js';
 import { registerOwnMid } from './ownSends.js';
@@ -82,7 +83,8 @@ function promptFor({ shop, note, products, postProducts, postText, earlier }) {
 
 // Decides what to answer. Sends nothing. Returns
 // { action, publicText, products, dm } or null when no safe answer came out.
-export async function planComment({ text, userName = '', postText, postProductIds, pageId, earlier = [] }) {
+export const planComment = (args) => payFor('comment', null, () => plan(args));
+async function plan({ text, userName = '', postText, postProductIds, pageId, earlier = [] }) {
   const ai = aiForChannel(pageId);
   if (!ai.apiKey) throw new Error('AI API Key সেট নেই');
   const shop = shopForPage(pageId);

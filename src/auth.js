@@ -8,6 +8,7 @@ const PUBLISHED = ['dev-secret-change-me', 'change-this-to-a-long-random-string'
 const own = (v) => (v && !PUBLISHED.includes(v) ? v : '');
 
 export const ADMIN_PASSWORD = own(process.env.ADMIN_PASSWORD);
+export const SUPER_ADMIN_PASSWORD = own(process.env.SUPER_ADMIN_PASSWORD);
 
 // Without a SESSION_SECRET one is made up once and kept next to the database.
 function sessionSecret() {

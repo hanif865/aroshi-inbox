@@ -53,7 +53,7 @@ import {
   listProducts,
   resetPracticeChat,
   saveProduct,
-  saveShopSettings,
+  saveShopSettings, saveUsdRate,
   setConversationTest,
   listComments,
   quotePreview,
@@ -76,6 +76,7 @@ import { isTap } from './flow.js';
 import { authorizeUrl, connectAccount, handleTiktokEvent, sendTiktokMedia, sendTiktokText, validTiktokSignature } from './tiktok.js';
 import { startBackups } from './backup.js';
 import { buildReport } from './reports.js';
+import { buildCost, payFor } from './usage.js';
 import { assist, ASSIST_KINDS } from './assistant.js';
 import { orderFormView, submitOrderForm } from './orderForm.js';
 import { PRODUCT_DIR, mimeOfFile, sendProductCards } from './outbound.js';
@@ -106,7 +107,7 @@ import {
 } from './whatsapp.js';
 import { getPages as bootstrapPages } from './config.js';
 import { COOKIE_MAX_AGE } from './auth.js';
-import { canSignIn, changePassword, createAccount, editAccount, knowsPassword, listStaff, makeToken, publicUser, signIn, userOfToken } from './accounts.js';
+import { canSignIn, changePassword, createAccount, editAccount, isAdmin, isSuper, knowsPassword, listStaff, makeToken, publicUser, signIn, userOfToken } from './accounts.js';
 import { limiter, sameSecret, securityHeaders, setFileHeaders, typeOfName, framedByMessenger } from './security.js';
 import { registerSseClient, broadcast, dropClients } from './events.js';
 
@@ -130,7 +131,10 @@ const needAuth = (req, res, next) => {
 };
 // Settings, keys, reports, downloads and accounts. Staff get everything marked needAuth.
 const needAdmin = [needAuth, (req, res, next) =>
-  (req.user.role === 'admin' ? next() : res.status(403).json({ error: 'এটা শুধু অ্যাডমিন করতে পারবেন' }))];
+  (isAdmin(req.user) ? next() : res.status(403).json({ error: 'এটা শুধু অ্যাডমিন করতে পারবেন' }))];
+// What the bot costs. Not even the admin sees it.
+const needSuper = [needAuth, (req, res, next) =>
+  (isSuper(req.user) ? next() : res.status(403).json({ error: 'এটা শুধু সুপার অ্যাডমিন দেখতে পারবেন' }))];
 
 // ---- signing in ----
 // Per name and address, so signing in to one account does not reset the count for another.
@@ -177,7 +181,7 @@ app.post('/api/me/password', needAuth, async (req, res) => {
 });
 
 // ---- staff accounts ----
-app.get('/api/staff', needAdmin, (req, res) => res.json({ staff: listStaff() }));
+app.get('/api/staff', needAdmin, (req, res) => res.json({ staff: listStaff(req.user) }));
 app.post('/api/staff', needAdmin, async (req, res) => {
   try { res.json({ ok: true, user: await createAccount(req.body || {}) }); } catch (e) { answerError(res, e); }
 });
@@ -300,7 +304,7 @@ app.delete('/api/quick-replies/:id', needAuth, (req, res) => {
 // ---- AI auto-reply settings & controls ----
 app.get('/api/ai/settings', needAuth, (req, res) => {
   // Staff need to know whether the bot answers, not its keys and instructions.
-  if (req.user.role !== 'admin') {
+  if (!isAdmin(req.user)) {
     return res.json({
       settings: { enabled: getAiSettingsPublic().enabled },
       channels: listChannelAiConfigs().map(({ channel_id, enabled }) => ({ channel_id, enabled })),
@@ -335,7 +339,7 @@ app.post('/api/ai/channel', needAdmin, (req, res) => {
 
 app.post('/api/ai/test', needAdmin, async (req, res) => {
   try {
-    const out = await testAiReply(req.body || {});
+    const out = await payFor('test', null, () => testAiReply(req.body || {}));
     res.json({ ok: true, ...out });
   } catch (e) {
     res.status(400).json({ error: e.message });
@@ -444,7 +448,7 @@ app.post('/api/comments/try', needAdmin, async (req, res) => {
     const text = String(b.text || '').trim();
     if (!text) return res.status(400).json({ error: 'কমেন্টটা লিখুন' });
     const pageId = String(b.page_id || 'practice');
-    const plan = await planComment({ text, postText: String(b.post_text || ''), postProductIds: (b.product_ids || []).map(Number), pageId });
+    const plan = await payFor('test', null, () => planComment({ text, postText: String(b.post_text || ''), postProductIds: (b.product_ids || []).map(Number), pageId }));
     res.json({ plan: plan && { ...plan, products: plan.products.map((p) => ({ id: p.id, name: p.name })) } });
   } catch (e) {
     res.status(400).json({ error: e.message });
@@ -782,6 +786,10 @@ app.get('/api/conversations', needAuth, (req, res) => {
   res.json(getConversationsList(req.query.page));
 });
 
+app.get('/api/cost', needSuper, (req, res) => res.json(buildCost(req.query)));
+app.post('/api/cost/rate', needSuper, (req, res) => {
+  try { saveUsdRate(req.body && req.body.rate); res.json({ ok: true }); } catch (e) { res.status(400).json({ error: e.message }); }
+});
 app.get('/api/report', needAdmin, (req, res) => res.json(buildReport(req.query.days)));
 
 app.post('/api/answers', needAdmin, (req, res) => {
@@ -833,7 +841,7 @@ app.post('/api/conversations/:id/assist', needAuth, async (req, res) => {
   if (!ASSIST_KINDS.includes(kind) || (kind === 'ask' && !question)) return res.status(400).json({ error: 'প্রশ্নটা লিখুন' });
   if (assistLimit.blocked(req.ip)) return res.status(429).json({ error: 'একটু পরে আবার চেষ্টা করুন' });
   assistLimit.hit(req.ip);
-  try { res.json({ text: await assist(conv, kind, question) }); } catch (e) { res.status(400).json({ error: e.message }); }
+  try { res.json({ text: await payFor('assist', conv, () => assist(conv, kind, question)) }); } catch (e) { res.status(400).json({ error: e.message }); }
 });
 
 app.get('/api/conversations/:id/messages', needAuth, (req, res) => {

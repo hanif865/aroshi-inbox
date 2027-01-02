@@ -808,6 +808,7 @@ $('#logout').addEventListener('click', async () => {
 // ---------- tabs ----------
 function switchTab(tab) {
   if (!isAdmin() && document.querySelector(`.tab[data-tab="${tab}"][data-admin]`)) tab = 'inbox';
+  if (!isSuper() && tab === 'cost') tab = 'inbox';
   state.activeTab = tab;
   document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
   $('#tab-inbox').classList.toggle('hidden', tab !== 'inbox');
@@ -818,10 +819,12 @@ function switchTab(tab) {
   $('#tab-products').classList.toggle('hidden', tab !== 'products');
   $('#tab-comments').classList.toggle('hidden', tab !== 'comments');
   $('#tab-report').classList.toggle('hidden', tab !== 'report');
+  $('#tab-cost').classList.toggle('hidden', tab !== 'cost');
   $('#tab-account').classList.toggle('hidden', tab !== 'account');
   $('#meBtn').classList.toggle('active', tab === 'account');
   if (tab === 'account') loadAccount();
   if (tab === 'report') loadReport();
+  if (tab === 'cost') loadCost();
   if (tab === 'orders') loadLeads();
   if (tab === 'pages') { loadWaAccounts(); loadTiktok().catch(() => {}); loadPagesAdmin(); }
   if (tab === 'ai') { loadPages().then(() => loadAiSettings(true)); loadNudgeSettings(); }

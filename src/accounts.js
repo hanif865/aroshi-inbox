@@ -1,9 +1,10 @@
 // Who may sign in, and what they are. An admin runs everything; staff answer customers and
-// handle orders. The first account comes from ADMIN_PASSWORD, so the owner can always get in.
+// handle orders. The super admin is an admin who also sees what the bot costs; nobody else
+// knows of that account. Both first accounts come from .env, so their owner can always get in.
 import crypto from 'node:crypto';
 import { promisify } from 'node:util';
-import { ADMIN_PASSWORD, signSession, COOKIE_MAX_AGE } from './auth.js';
-import { addUser, getOwner, getUser, getUserByName, listUsers, touchLogin, updateUser } from './db.js';
+import { ADMIN_PASSWORD, SUPER_ADMIN_PASSWORD, signSession, COOKIE_MAX_AGE } from './auth.js';
+import { addUser, getOwner, getSuper, getUser, getUserByName, listUsers, touchLogin, updateUser } from './db.js';
 import { sameSecret } from './security.js';
 
 const scrypt = promisify(crypto.scrypt);
@@ -22,21 +23,25 @@ const NOBODY = pack(crypto.randomBytes(16), crypto.randomBytes(32));
 const newSession = () => crypto.randomBytes(16).toString('hex');
 export const publicUser = (u) => ({ id: u.id, username: u.username, name: u.name, role: u.role });
 const staffView = (u) => ({ ...publicUser(u), active: !!u.active, owner: !!u.owner, last_login_at: u.last_login_at });
-export const listStaff = () => listUsers().map(staffView);
+export const isAdmin = (u) => u.role === 'admin' || isSuper(u);
+export const isSuper = (u) => u.role === 'super';
+export const listStaff = (by) => listUsers().filter((u) => !isSuper(u) || isSuper(by)).map(staffView);
 
-// ---- the owner's account ----
-// `env_hash` remembers which ADMIN_PASSWORD was last taken over. A new one in .env replaces
-// the owner's password, which is the way back in when it is forgotten.
-async function syncOwner() {
-  if (!ADMIN_PASSWORD) return;
-  const owner = getOwner();
-  if (owner && await matches(ADMIN_PASSWORD, owner.env_hash)) return;
-  const pass_hash = await hash(ADMIN_PASSWORD);
+// ---- the accounts from .env ----
+// `env_hash` remembers which password from .env was last taken over. A new one there replaces
+// the account's password, which is the way back in when it is forgotten.
+async function syncWithEnv(password, user, account) {
+  if (!password) return;
+  if (user && await matches(password, user.env_hash)) return;
+  const pass_hash = await hash(password);
   const fresh = { pass_hash, env_hash: pass_hash, session_key: newSession() };
-  if (owner) updateUser(owner.id, fresh);
-  else addUser({ username: 'admin', name: 'অ্যাডমিন', role: 'admin', owner: 1, ...fresh });
+  if (user) return updateUser(user.id, fresh);
+  let username = account.username;
+  for (let n = 2; getUserByName(username); n++) username = account.username + n; // a staff member may have it
+  addUser({ ...account, username, ...fresh });
 }
-await syncOwner();
+await syncWithEnv(ADMIN_PASSWORD, getOwner(), { username: 'admin', name: 'অ্যাডমিন', role: 'admin', owner: 1 });
+await syncWithEnv(SUPER_ADMIN_PASSWORD, getSuper(), { username: 'superadmin', name: 'সুপার অ্যাডমিন', role: 'super' });
 export const canSignIn = () => !!getOwner();
 
 // ---- signing in ----
@@ -90,7 +95,8 @@ export async function createAccount(b) {
 
 // Returns the account, and whether its open sessions were ended.
 export async function editAccount(id, b, by) {
-  const user = getUser(id) || fail('অ্যাকাউন্টটা পাওয়া যায়নি', 404);
+  const user = getUser(id);
+  if (!user || (isSuper(user) && by.id !== user.id)) fail('অ্যাকাউন্টটা পাওয়া যায়নি', 404);
   if (user.owner && by.id !== user.id) fail('মূল অ্যাডমিনের অ্যাকাউন্ট শুধু তিনি নিজে বদলাতে পারবেন');
   const set = {};
   for (const f of ['username', 'name', 'role']) if (b[f] !== undefined) set[f] = rules[f](b[f]);

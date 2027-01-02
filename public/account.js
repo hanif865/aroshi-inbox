@@ -1,15 +1,17 @@
 // The account page: one's own name and password, and for admins the staff accounts.
 // Loaded before app.js; it uses app.js helpers only when called.
-const ROLES = { admin: 'অ্যাডমিন', staff: 'স্টাফ' };
+const ROLES = { super: 'সুপার অ্যাডমিন', admin: 'অ্যাডমিন', staff: 'স্টাফ' };
 const ROLE_NOTES = {
   staff: 'ইনবক্স, অর্ডার আর কমেন্টের কাজ করতে পারবে। সেটিংস, টোকেন, রিপোর্ট বা ডেটা ডাউনলোড পাবে না।',
   admin: 'সবকিছু দেখতে ও বদলাতে পারবে, নতুন স্টাফও যোগ করতে পারবে।',
 };
-const isAdmin = () => !!state.me && state.me.role === 'admin';
+const isSuper = () => !!state.me && state.me.role === 'super';
+const isAdmin = () => isSuper() || (!!state.me && state.me.role === 'admin');
 
 function showMe(user) {
   state.me = user;
   $('#app').classList.toggle('staff', !isAdmin());
+  $('#app').classList.toggle('super', isSuper());
   $('#meBtn').replaceChildren(avatarEl(user.name, 'sm'), el('span', 'me-name', user.name));
   $('#meBtn').title = `${user.name}, আমার অ্যাকাউন্ট`;
   $('#meBtn').setAttribute('aria-label', $('#meBtn').title);
@@ -52,7 +54,7 @@ function staffRow(u) {
   const mine = u.id === state.me.id;
   const seen = !u.active ? '' : u.last_login_at ? `শেষ লগইন ${fmtAgoBn(u.last_login_at)}` : 'এখনো লগইন করেনি';
   top.append(avatarEl(u.name), personText(u.name + (mine ? ' (আপনি)' : ''), `@${u.username}`, seen));
-  top.appendChild(el('span', 'pill ' + (!u.active ? 'out' : u.role === 'admin' ? 'ok' : ''), u.active ? (u.owner ? 'মূল অ্যাডমিন' : ROLES[u.role]) : 'বন্ধ'));
+  top.appendChild(el('span', 'pill ' + (!u.active ? 'out' : u.role !== 'staff' ? 'ok' : ''), u.active ? (u.owner ? 'মূল অ্যাডমিন' : ROLES[u.role]) : 'বন্ধ'));
   row.appendChild(top);
   if (u.owner && !mine) return row; // only the owner changes that account
   const edit = el('button', 'ghost', 'বদলান');

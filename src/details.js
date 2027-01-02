@@ -12,6 +12,7 @@ import {
 } from './db.js';
 import { broadcast } from './events.js';
 import { generateAiText } from './llm.js';
+import { payFor } from './usage.js';
 import { noteForTeam } from './outbound.js';
 import { asciiDigits, extractPhone, isSystemMessage, isTrivialMessage } from './signals.js';
 
@@ -102,7 +103,7 @@ export function detailsSaid(convId, { text, at }) {
 async function run(convId) {
   if (running.has(convId) || isStopping()) return;
   running.add(convId);
-  try { await whileBusy(() => readDetails(convId)); } catch (e) {
+  try { await whileBusy(() => payFor('details', getConversation(convId), () => readDetails(convId))); } catch (e) {
     const n = (tries.get(convId) || 0) + 1;
     tries.set(convId, n);
     setLeadCrmState(convId, { details_due: n < MAX_TRIES ? new Date(Date.now() + RETRY_MS).toISOString() : null });
