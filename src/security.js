@@ -58,18 +58,55 @@ function mediaAddress(raw, base) {
 }
 
 // Every hop is checked, so a redirect cannot lead the server into its own network.
-export async function fetchTrusted(raw) {
-  let url = mediaAddress(raw);
+async function follow(raw, address, options) {
+  let url = address(raw);
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(20_000) });
+    const res = await fetch(url, { redirect: 'manual', ...options() });
     const next = res.status >= 300 && res.status < 400 && res.headers.get('location');
     if (!next) {
       if (!res.ok) throw new Error('ফাইল নামানো যায়নি (' + res.status + ')');
-      return res;
+      return { res, url };
     }
-    url = mediaAddress(next, url);
+    url = address(next, url);
   }
   throw new Error('ফাইলের ঠিকানা বারবার বদলাচ্ছে');
+}
+
+export const fetchTrusted = async (raw) => (await follow(raw, mediaAddress, () => ({ signal: AbortSignal.timeout(20_000) }))).res;
+
+// ---- opening a Facebook link a customer sent ----
+// Exact names only: l.facebook.com passes visitors on to any site, apps.facebook.com shows other people's pages.
+const PAGE_HOSTS = new Set(['www.facebook.com', 'facebook.com', 'm.facebook.com', 'web.facebook.com', 'mbasic.facebook.com', 'fb.com', 'www.fb.com', 'fb.watch']);
+const SAME_SITE = new Set(['facebook.com', 'm.facebook.com', 'web.facebook.com', 'mbasic.facebook.com']);
+const NOT_TO_READ = /^\/(?:l|lm|sharer|share|dialog|plugins|logout|ajax|api|v\d+\.\d+|flx|tr)(?:\.php)?\/?$|^\/(?:sharer|dialog|plugins|ajax|api|v\d+\.\d+|flx)\//i;
+const LOGIN = /^\/(?:login|checkpoint|recover|cookie|privacy\/consent)/i;
+const PAGE_BYTES = 300 * 1024; // the name, text and picture stand in the first few KB
+
+function facebookAddress(raw, base) {
+  const foreign = (host) => Object.assign(new Error('ফেসবুকের বাইরের লিংক'), { foreign: true, host });
+  let u;
+  try { u = new URL(base || /^https?:/i.test(raw) ? raw : 'https://' + raw, base); } catch { throw foreign(''); }
+  if (!['https:', 'http:'].includes(u.protocol) || u.port || u.username || u.password || !PAGE_HOSTS.has(u.hostname) || NOT_TO_READ.test(u.pathname)) throw foreign(u.hostname);
+  if (LOGIN.test(u.pathname)) throw new Error('লগইন ছাড়া দেখা যায় না');
+  u.protocol = 'https:';
+  if (SAME_SITE.has(u.hostname)) u.hostname = 'www.facebook.com'; // the phone site wants a login
+  return u;
+}
+
+// The beginning of a public Facebook page as text. Throws with `foreign` for any other address,
+// before anything is sent there. No cookies, no keys, and the page's scripts are never run.
+export async function fetchFacebookPage(raw) {
+  const signal = AbortSignal.timeout(12_000);
+  const { res, url } = await follow(String(raw), facebookAddress, () => ({ signal, headers: { accept: 'text/html', 'accept-language': 'en-US,en;q=0.9' } }));
+  if (!/^text\/html\b/i.test(res.headers.get('content-type') || '')) throw new Error('এটা ওয়েব পেজ নয়');
+  const text = new TextDecoder();
+  let html = ''; let size = 0;
+  for await (const part of res.body) { // leaving the loop closes the connection
+    size += part.length;
+    html += text.decode(part, { stream: true });
+    if (size >= PAGE_BYTES || html.includes('</head>')) break;
+  }
+  return { html, url: url.href };
 }
 
 // ---- handing files to the browser ----

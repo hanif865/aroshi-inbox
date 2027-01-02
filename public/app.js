@@ -2352,7 +2352,10 @@ function mediaUrl(u) {
   return '/api/media?u=' + encodeURIComponent(u);
 }
 
-function appendLinkifiedText(parent, text) {
+const isFacebookUrl = (url) => { try { return /^(?:(?:www|m|web|business)\.)?(?:facebook|messenger)\.com$|^fb\.watch$/.test(new URL(url).hostname); } catch { return false; } };
+const hostOf = (url) => { try { return new URL(url).hostname; } catch { return url; } };
+// `fromCustomer`: a stranger sent it, so leaving for an unknown site takes a second look.
+function appendLinkifiedText(parent, text, fromCustomer) {
   const urlRe = /(https?:\/\/[^\s<]+)/g;
   let lastIdx = 0;
   let match;
@@ -2364,6 +2367,11 @@ function appendLinkifiedText(parent, text) {
     a.href = match[0];
     a.target = '_blank';
     a.rel = 'noopener noreferrer';
+    if (fromCustomer && !isFacebookUrl(a.href)) {
+      a.addEventListener('click', (e) => {
+        if (!confirm(`এই লিংকটা ফেসবুকের নয়: ${hostOf(a.href)}\n\nচেনা না হলে খুলবেন না, আর সেখানে কখনো পাসওয়ার্ড বা কোড দেবেন না। তবু খুলবেন?`)) e.preventDefault();
+      });
+    }
     parent.appendChild(a);
     lastIdx = urlRe.lastIndex;
   }
@@ -2461,7 +2469,7 @@ function buildMessageRow(m, prevMsg, isNew) {
   for (const u of m.understood || []) bubble.appendChild(understoodNode(u));
   if (m.text) {
     const txt = el('span', 'msg-text');
-    appendLinkifiedText(txt, m.text);
+    appendLinkifiedText(txt, m.text, !m.from_page);
     bubble.appendChild(txt);
   }
   for (const att of atts) if (att.type === 'options' || att.type === 'order_form') bubble.appendChild(attachmentNode(att));

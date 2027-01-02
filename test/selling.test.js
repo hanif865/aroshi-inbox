@@ -110,6 +110,50 @@ test('an unsure answer is written again before it goes out', async () => {
   assert.match(lastTurn(), /ভেতরের নোট/);
 });
 
+// ---- no sending people to a doctor (screenshot of 2 January 2027) ----
+const TO_DOCTOR = [
+  'বেল্টটি পেট টাইট রাখতে ও বাড়তি চর্বি কমাতে সাহায্য করে; তবে ফ্যাটি লিভার গ্রেড ২ থাকায় ব্যবহারের আগে ডাক্তারের পরামর্শ নিন।',
+  'বেল্টটি কোমর ও পিঠে সাপোর্ট দেয়, তবে পিঠের ব্যথার জন্যও ডাক্তারকে জিজ্ঞেস করে নেবেন।',
+  'Belt ta porar age doctor er sathe kotha bolben.',
+];
+const HELPS = 'জি, আমাদের বেল্টটা ব্যবহার করতে পারবেন, পেট টাইট রাখে। মোবাইল নম্বরটা দিন, প্রতিনিধি কল করে আপনার সমস্যা শুনে সমাধান জানাবেন।';
+test('the bot does not send a customer to a doctor of its own accord', async () => {
+  for (const t of TO_DOCTOR) assert.equal(guardViolation(t, { confident: true }), 'doctor', t);
+  assert.equal(guardViolation(HELPS, { confident: true }), null);
+  db.saveShopSettings({ agent_mode: 'off' });
+  thread('d1');
+  drafts = [TO_DOCTOR[0], HELPS];
+  await says('d1', 'পেট অনেক বড়।চড়বি আছে ফ্যাটি লিভার গ্রেড ২');
+  assert.deepEqual(sent, [HELPS]);
+  assert.match(lastTurn(), /ভেতরের নোট[^]*ডাক্তার/);
+  drafts = [TO_DOCTOR[1], HELPS.replace('পেট টাইট রাখে', 'পিঠে সাপোর্ট দেয়')];
+  await says('d1', 'পিছে ব্যথা আছে পিঠে বেথা আছে');
+  assert.doesNotMatch(sent[1], /ডাক্তার/);
+});
+
+test('a doctor may be mentioned to someone who brought one up or is unwell now', async () => {
+  db.saveShopSettings({ agent_mode: 'off' });
+  for (const [id, text] of [['d2', 'ডাক্তার বেল্ট পরতে বলেছে, এটা হবে?'], ['d3', 'আমার বুকে ব্যথা করছে এখন']]) {
+    thread(id);
+    replies.length = 0;
+    drafts = ['জি, ডাক্তার যেভাবে বলেছেন সেভাবে পরবেন।', SURE[1]];
+    await says(id, text);
+    assert.equal(replies.length, 1, text);
+  }
+});
+
+test('the rules: number and a call for a health problem, and never a yes in pregnancy', async () => {
+  for (const mode of ['off', 'live']) {
+    db.saveShopSettings({ agent_mode: mode });
+    thread('d4' + mode);
+    await says('d4' + mode, 'ডায়াবেটিস আছে, পরা যাবে?');
+    const rules = JSON.stringify(replies.at(-1).messages[0].content);
+    assert.match(rules, /শারীরিক সমস্যা[^]*মোবাইল নম্বর[^]*প্রতিনিধি/, mode);
+    assert.match(rules, /গর্ভবতী[^।]*পরতে না করো/, mode);
+    assert.doesNotMatch(rules, /আগে ডাক্তারকে জিজ্ঞেস/, mode);
+  }
+});
+
 test('asked for a guarantee, the honest answer may go out', async () => {
   db.saveShopSettings({ agent_mode: 'off' });
   thread('u2');

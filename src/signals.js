@@ -58,6 +58,14 @@ export function isTrivialMessage(text) {
   return s.length < 2;
 }
 
+// ---- doctors ----
+// "Ask your doctor first" under every ache loses the sale; the team calls instead. It may be said
+// to someone who brought a doctor up, or who sounds unwell right now.
+const DOCTOR_RE = rx('ডাক্তার|ডাক্টার|ডক্টর|চিকিৎসক|doctor|dakt[ae]r|dactar');
+const UNWELL_RE = rx('শ্বাস\\s*(কষ্ট|নিতে)|বুকে\\s*(ব্যথা|ব্যাথা|বেথা)|রক্ত\\s*(পড়|যাচ্ছে|বের)|অজ্ঞান|চুলকা|ফোসকা|s[hw]+ash\\s*ko|buke\\s*(betha|batha)|chulka');
+export const sendsToDoctor = (text) => DOCTOR_RE.test(norm(text));
+export const mayNameDoctor = (text) => DOCTOR_RE.test(norm(text)) || UNWELL_RE.test(norm(text));
+
 // ---- customer classification ----
 // The customer says they ALREADY ordered or received something. Deliberately excludes
 // pre-sale questions such as "ডেলিভারি চার্জ কত", "কবে পাবো", "হাতে পেয়ে টাকা দিব?".

@@ -103,6 +103,7 @@ aroshi-inbox/
 │  ├─ graph.js     # Facebook Graph API
 │  ├─ llm.js       # Gemini / OpenAI কল
 │  ├─ media.js     # ভয়েস ও ছবি বোঝা
+│  ├─ links.js     # কাস্টমারের ফেসবুক লিংক নিরাপদে পড়া
 │  ├─ comments.js  # পোস্টের কমেন্টের উত্তর
 │  ├─ poller.js    # মেসেজ টানা + ফোন ডিটেকশন
 │  ├─ auth.js      # অ্যাডমিন লগইন

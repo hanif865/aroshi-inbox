@@ -42,7 +42,10 @@ export function storeMessages(pageId, convId, msgs, opts = {}) {
   for (const m of sorted) {
     const fromPage = m.from && m.from.id === pageId ? 1 : 0;
     const atts = m.attachments && m.attachments.data ? m.attachments.data : null;
-    const text = m.message || '';
+    // A post sent with the share button has no words of its own: keep its address, or the message
+    // would be empty and go unanswered. (A thumbs-up is a share too, but without a name.)
+    const shared = !fromPage && !m.message && !atts && m.shares && Array.isArray(m.shares.data) && m.shares.data[0];
+    const text = m.message || (shared && (shared.name || shared.description) && shared.link) || '';
     // A page-side message newly seen here is a human agent reply (the bot's own
     // sends are already stored under their mid, so they dedupe). Facebook's
     // ad-click story ("… replied to an ad") is a system marker, not an agent reply.

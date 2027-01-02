@@ -24,8 +24,8 @@ import {
   shopForPage,
 } from './db.js';
 import { broadcast } from './events.js';
-import { asksForPromise, classifyConversation, extractPhone, isSystemMessage, isTrivialMessage, mediaKind, priceViolation, soundsUnsure, stickersAsText, unansweredCustomerMessages } from './signals.js';
-import { AGENT_SCHEMA, UNSURE_HINT, leadNote, messageForModel, planReply, teamNoteText } from './agent.js';
+import { asksForPromise, classifyConversation, extractPhone, isSystemMessage, isTrivialMessage, mayNameDoctor, mediaKind, priceViolation, sendsToDoctor, soundsUnsure, stickersAsText, unansweredCustomerMessages } from './signals.js';
+import { AGENT_SCHEMA, DOCTOR_HINT, UNSURE_HINT, leadNote, messageForModel, planReply, teamNoteText } from './agent.js';
 import { isBusy, whileBusy } from './busy.js';
 import { OUT_TODAY_RE, factsText, missingFields, orderNumber, orderStage, orderTotals, priceNote, productRef, receiptText, summaryHash, summaryText } from './catalog.js';
 import { applyTaps, readTaps, summaryOptions } from './flow.js';
@@ -158,7 +158,6 @@ const BEHAVIOUR_FRAMEWORK = `# উত্তর দেওয়ার আগে
 
 # শরীর ও স্বাস্থ্য (সবচেয়ে জরুরি)
 - ব্যবহার করে ব্যথা, চুলকানি, শ্বাসকষ্ট বা যেকোনো অসুবিধার কথা বললে ব্যবহার চালিয়ে যেতে বলবে না, ধন্যবাদ বা বিক্রির কথাও নয়। বলো আপাতত ব্যবহার বন্ধ রাখতে, কষ্ট বেশি হলে ডাক্তার দেখাতে, আর একজন প্রতিনিধি যোগাযোগ করবে।
-- গর্ভবতী, সদ্য বাচ্চা হয়েছে, অপারেশন বা কোনো রোগ থাকলে নিজে পরামর্শ দেবে না: আগে ডাক্তারকে জিজ্ঞেস করতে বলো।
 
 # নতুন কাস্টমার (মোড = নতুন বিক্রি)
 - "হ", "জি" মানে আমাদের আগের প্রশ্নের জবাব: সেই প্রশ্ন ধরে এগোও। কিছু জানার আছে কি না তার জবাব হলে জিজ্ঞেস করো কী জানতে চায়।
@@ -256,12 +255,13 @@ function similarity(a, b) {
 }
 
 // Returns a short reason string if the reply breaks a rule, else null.
-export function guardViolation(reply, { priorPageReplies = [], hasPriorPageMsg = false, prices = {}, confident = false, promiseAsked = false } = {}) {
+export function guardViolation(reply, { priorPageReplies = [], hasPriorPageMsg = false, prices = {}, confident = false, promiseAsked = false, doctorOk = false } = {}) {
   const r = (reply || '').trim();
   if (!r) return 'empty';
   if (BANNED_RE.test(r)) return 'banned-word';
   const priceIssue = priceViolation(r, prices);
   if (priceIssue) return priceIssue;
+  if (confident && !doctorOk && sendsToDoctor(r)) return 'doctor';
   if (confident && soundsUnsure(r, { promiseAsked })) return 'unsure';
   if ((r.match(/[?？]/g) || []).length > 1) return 'multi-question';
   if (hasPriorPageMsg && SALAM_RE.test(r)) return 'repeat-salam';
@@ -288,7 +288,8 @@ async function generateReplyWithGuards({ provider, apiKey, model, systemPrompt, 
   for (const temperature of temps) {
     const text = await generateAiText({ provider, apiKey, model, systemPrompt, messages: [...messages, ...hint], temperature });
     const issue = guardViolation(text, guards);
-    hint = issue === 'unsure' ? [{ role: 'user', content: `[ভেতরের নোট, কাস্টমারের মেসেজ নয়] এই উত্তরটা পাঠানো হয়নি: "${text}"। কারণ: ${UNSURE_HINT}। শুধু ঠিক করা উত্তরটা লেখো।` }] : [];
+    const why = { unsure: UNSURE_HINT, doctor: DOCTOR_HINT }[issue];
+    hint = why ? [{ role: 'user', content: `[ভেতরের নোট, কাস্টমারের মেসেজ নয়] এই উত্তরটা পাঠানো হয়নি: "${text}"। কারণ: ${why}। শুধু ঠিক করা উত্তরটা লেখো।` }] : [];
     if (!issue) return { text, priceUnsure: false };
     if (issue !== 'bad-price') usable = text;
   }
@@ -560,6 +561,7 @@ const guardsFor = (history) => ({
   hasPriorPageMsg: history.some((m) => m.from_page),
   confident: true,
   promiseAsked: unansweredCustomerMessages(history).some((m) => asksForPromise(m.text)),
+  doctorOk: history.filter((m) => !m.from_page).slice(-5).some((m) => mayNameDoctor(m.text)),
 });
 
 const addressed = (conv, plan) => (plan.callAs || conv.call_as ? addressOnce(plan.text, getPageTexts(conv.id)) : withoutAddress(plan.text));

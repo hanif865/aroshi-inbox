@@ -321,10 +321,17 @@ document.addEventListener('DOMContentLoaded', () => {
 // ---------- inside a chat ----------
 // What the agent made of a voice message or picture, so staff need not open the file.
 function understoodNode(u) {
+  if (u.kind === 'link' && u.state !== 'open') {
+    return u.state === 'unknown'
+      ? el('div', 'msg-understood warn', `⚠️ ফেসবুকের বাইরের লিংক${u.host ? ` (${u.host})` : ''}, বট খোলেনি। চেনা না হলে আপনিও খুলবেন না।`)
+      : el('div', 'msg-understood', '🔗 ফেসবুকের লিংক, লগইন ছাড়া দেখা যায় না');
+  }
   const names = (u.refs || []).map((r) => (shopState.products.find((p) => 'P' + p.id === r) || {}).name || r).join(', ');
   const text = u.kind === 'voice'
     ? '🎙️ ' + (u.text || 'কথা বোঝা যায়নি')
-    : '👁️ ' + (u.match === 'exact' ? 'মিলেছে: ' + names : u.match === 'similar' ? 'কাছাকাছি: ' + names : 'কোনো পণ্যের সাথে মেলেনি') + (u.seen ? ` (${u.seen})` : '');
+    : u.kind === 'link' && !u.match
+    ? '🔗 ' + (u.ours ? 'আমাদের পেজ: ' : u.lookalike ? '⚠️ আমাদের নামে অন্য পেজ হতে পারে: ' : 'ফেসবুক: ') + u.title
+    : (u.kind === 'link' ? `🔗 ${u.ours ? 'আমাদের পোস্ট' : 'ফেসবুক পোস্ট'}: ${u.title}. ` : '👁️ ') + (u.match === 'exact' ? 'মিলেছে: ' + names : u.match === 'similar' ? 'কাছাকাছি: ' + names : 'কোনো পণ্যের সাথে মেলেনি') + (u.seen ? ` (${u.seen})` : '');
   return el('div', 'msg-understood', text);
 }
 

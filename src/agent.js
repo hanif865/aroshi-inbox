@@ -7,6 +7,7 @@ import {
 } from './catalog.js';
 import { colorOptions, sizeOptions, startOrder, summaryOptions, zoneOptions } from './flow.js';
 import { CONFIDENCE, personaText } from './persona.js';
+import { withoutLinks } from './links.js';
 import { mediaKind, unansweredCustomerMessages } from './signals.js';
 
 const ASK = ['none', 'size', 'color', 'zone'];
@@ -45,7 +46,7 @@ const FRAMEWORK = `# কীভাবে লিখবে
 # সত্য তথ্য
 - প্রোডাক্ট, দাম, সাইজ, স্টক শুধু [ক্যাটালগ] থেকে। [শপের তথ্য]-এর সাথে না মিললে ক্যাটালগ সঠিক। দাম, স্টক, ছাড়, অফার, ফ্রি ডেলিভারি কখনো বানাবে না।
 - যা জানো না তা আন্দাজ করবে না: action = handoff_question, team_note-এ প্রশ্নটা লেখো, আর কাস্টমারকে বলো প্রতিনিধি কল করে বলে দেবেন।
-- রোগ নিরাময় বা নিশ্চিত ফলের দাবি নয়। ব্যবহার করে ব্যথা বা অসুবিধা হলে ব্যবহার বন্ধ রাখতে ও দরকারে ডাক্তার দেখাতে বলো, action = handoff_complaint। গর্ভবতী, অপারেশন বা রোগ থাকলে আগে ডাক্তারকে জিজ্ঞেস করতে বলো।
+- রোগ নিরাময় বা নিশ্চিত ফলের দাবি নয়। ব্যবহার করে ব্যথা বা অসুবিধা হলে ব্যবহার বন্ধ রাখতে ও দরকারে ডাক্তার দেখাতে বলো, action = handoff_complaint।
 - 👍 মানে লাইক বা "আচ্ছা", ছবি নয়।
 
 # ভয়েস, ছবি ও টেনে দেওয়া রিপ্লাই
@@ -163,22 +164,32 @@ export function refsIn(messages) {
   return out;
 }
 
-function pictureText(u, names) {
+const matchText = (u, names) => {
   const list = u.refs.map((r) => `${r} ${names.get(r) || ''}`.trim()).join(', ');
   const match = { exact: `আমাদের এই পণ্য: ${list}`, similar: `এই ধরনের পণ্য আমাদের আছে: ${list}` }[u.match]
     || 'ক্যাটালগের কোনো পণ্যের সাথে মেলেনি';
-  return `[কাস্টমারের ছবি: ${u.seen}${u.written ? ` | ছবির লেখা: "${u.written}"` : ''} | ${match}]`;
+  return match;
+};
+const pictureText = (u, names) => `[কাস্টমারের ছবি: ${u.seen}${u.written ? ` | ছবির লেখা: "${u.written}"` : ''} | ${matchText(u, names)}]`;
+
+function linkText(u, names) {
+  if (u.state === 'unknown') return '[কাস্টমারের লিংক: অচেনা সাইটের, নিরাপত্তার জন্য খোলা হয়নি]';
+  if (u.state !== 'open') return '[কাস্টমারের লিংক: ফেসবুকের, কিন্তু খুলে দেখা যায়নি]';
+  if (u.home) return `[কাস্টমারের লিংক: ${u.ours ? 'আমাদের নিজের ফেসবুক পেজ' : u.lookalike ? 'আমাদের নামে একটা পেজ, এটা আমাদের বলে স্বীকার করবে না' : 'একটা ফেসবুক পেজ বা প্রোফাইল'}, নাম "${u.title}"]`;
+  return `[কাস্টমারের লিংক: ${u.ours ? 'আমাদের পেজের' : 'ফেসবুকের'} একটা পোস্ট বা ভিডিও "${u.title}"${u.about ? ` | লেখা: "${u.about}"` : ''}${u.seen ? ` | ছবিতে: ${u.seen}` : ''}${u.match ? ' | ' + matchText(u, names) : ''}]`;
 }
 
 // One stored message as the model should see it, including cards and buttons we sent.
 // A voice message's words are already in m.text (see realHistory in ai.js).
 export function messageForModel(m, names = new Map()) {
-  const parts = [(m.text || '').trim()];
+  // A customer's link is described, not repeated: the bot must never pass one on.
+  const parts = [(m.from_page ? m.text || '' : withoutLinks(m.text)).trim()];
   if (m.quoted) {
     const quoted = messageForModel({ ...m.quoted, quoted: null }, names).replace(/\s+/g, ' ').slice(0, 300);
     if (quoted) parts.unshift(`[যে মেসেজ টেনে লিখেছে: ${quoted}]`);
   }
-  const understood = [...(m.understood || [])];
+  const understood = (m.understood || []).filter((u) => u.kind !== 'link');
+  for (const u of m.understood || []) if (u.kind === 'link') parts.push(linkText(u, names));
   for (const a of Array.isArray(m.attachments) ? m.attachments : []) {
     const mime = String(a.mime_type || '');
     const u = !m.from_page && mediaKind(a) ? understood.shift() : null;
@@ -224,6 +235,7 @@ export function parseAgentOutput(raw) {
 }
 
 export const UNSURE_HINT = 'দ্বিধার কথা লিখেছ (একেকজনের একেক রকম, নিশ্চিত না, জেনে জানাতে হবে, আমাদেরটার মতো)। ওই অংশ বাদ দিয়ে পণ্যটা কী করে বা কী আছে তা আত্মবিশ্বাসের সাথে বলো, নতুন কোনো দাবি না বানিয়ে';
+export const DOCTOR_HINT = 'ডাক্তারের কথা তুলেছ, কাস্টমার তোলেনি। ওটা বাদ দাও। গর্ভবতী বা কাটা-সেলাই না শুকালে বলো এখন না পরতে; নইলে বলো জি, ব্যবহার করতে পারবেন, কী সুবিধা হবে, আর মোবাইল নম্বরটা দিলে (জানা থাকলে চাইবে না) প্রতিনিধি কল করে সমস্যা শুনে সমাধান জানাবেন। রোগ সারবে বলবে না';
 const ISSUE_HINTS = {
   empty: 'reply খালি',
   'banned-word': 'AI/বট/সিস্টেম/সার্ভার শব্দ ব্যবহার করেছ',
@@ -233,9 +245,10 @@ const ISSUE_HINTS = {
   'repeat-salam': 'আবার সালাম দিয়েছ',
   'too-similar': 'আগের উত্তরের মতো একই কথা বলেছ',
   unsure: UNSURE_HINT,
+  doctor: DOCTOR_HINT,
 };
 // These may still go out if every retry has them; the others never do.
-const SOFT = new Set(['multi-question', 'repeat-salam', 'too-similar', 'qty-price', 'unsure']);
+const SOFT = new Set(['multi-question', 'repeat-salam', 'too-similar', 'qty-price', 'unsure', 'doctor']);
 
 // Offers the shop never made.
 export function offerIssue(reply, facts, shop) {
