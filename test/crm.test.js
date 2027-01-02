@@ -73,7 +73,7 @@ test('a typed number reaches the CRM at once, without an address', async () => {
   assert.equal(crm[0].phone, '01712345678');
   assert.equal(crm[0].customerName, 'Rina Akter');
   assert.match(crm[0].note, /Aroshi Shop/);
-  assert.match(crm[0].note, /ঠিকানা বাকি/);
+  assert.doesNotMatch(crm[0].note, /বাকি/, 'the address may come a minute later, and the note would still say it is missing');
   assert.match(lead('a').order_id, /^sc/);
 });
 

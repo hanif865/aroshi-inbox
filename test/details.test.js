@@ -11,14 +11,15 @@ Object.assign(process.env, { DB_PATH: path.join(dir, 'inbox.db'), DETAILS_DELAY_
 const PAGE = '77';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const crm = []; const asked = []; const sent = [];
-let found = {}; let down = false; let n = 0;
+let found = {}; let down = false; let slow = 0; let n = 0;
 const json = (b, status = 200) => new Response(JSON.stringify(b), { status });
 globalThis.fetch = async (url, opt = {}) => {
   const body = JSON.parse(opt.body || '{}');
   if (String(url).includes('api.openai.com')) {
     asked.push(body.messages.map((m) => m.content).join('\n'));
+    if (slow) await sleep(slow);
     if (down) return json({ error: { message: 'down' } }, 500);
-    return json({ choices: [{ message: { content: JSON.stringify({ address: '', color: '', size: '', waist: '', weight: '', qty: 0, ...found }) } }] });
+    return json({ choices: [{ message: { content: JSON.stringify({ name: '', address: '', color: '', size: '', waist: '', weight: '', qty: 0, wish: '', ...found }) } }] });
   }
   if (String(url).includes('safecommerce')) { crm.push(body); return json({ ok: true, orderId: body.orderId || 'sc' + ++n, amount: 350 }); }
   sent.push(body);
@@ -36,7 +37,7 @@ before(() => {
   db.saveCrmSettings({ enabled: true, auto_create: true, api_url: 'https://safecommerce.test/o', api_key: 'k', unit_price: 350, qty_prices: '2=600' });
   db.saveProduct({ name: 'স্লিমিং বেল্ট', code: 'beltv1', price: 350, qty_prices: '2=600', sizes: 'M, L, XL', colors: 'স্কিন, ব্ল্যাক' });
 });
-beforeEach(() => { found = {}; down = false; for (const l of [crm, asked, sent]) l.length = 0; });
+beforeEach(() => { found = {}; down = false; slow = 0; for (const l of [crm, asked, sent]) l.length = 0; });
 after(() => setTimeout(() => process.exit(), 50));
 
 const phones = { n: 0 };
@@ -177,4 +178,84 @@ test('small talk and old messages cost nothing; a failed reading is tried again'
   await retryDetails();
   await sleep(60);
   assert.equal(lead('h').address, 'সাভার বাজার');
+});
+
+const newChat = (id) => {
+  db.upsertConversation({ id, page_id: PAGE, customer_id: 'u_' + id, customer_name: 'Karim Mia', last_message_text: '' });
+  db.upsertLead({ conversation_id: id, page_id: PAGE, customer_id: 'u_' + id, customer_name: 'Karim Mia' });
+};
+
+test('name, address and number in one message: the order is complete from the start', async () => {
+  newChat('k');
+  found = { name: 'salma', address: 'notunpara munshi para, sherpur, bogura' };
+  await says('k', `nam: salma Thana:sherpur Jela: bogura Thikana:notunpara munshi para Namber:${newPhone()}`);
+  assert.equal(crm.length, 1, 'one order, no correction after it');
+  assert.equal(crm[0].customerName, 'salma', 'the name for the parcel, not the one on Facebook');
+  assert.equal(crm[0].address, 'notunpara munshi para, sherpur, bogura');
+  assert.match(crm[0].note, /Aroshi Shop/);
+  assert.doesNotMatch(crm[0].note, /বাকি|লিখেছেন|Thikana/);
+  assert.equal(asked.length, 1, 'read once');
+  assert.equal(db.getConversation('k').customer_name, 'Karim Mia');
+});
+
+test('a wish for the caller stays in the note', async () => {
+  newChat('k2');
+  found = { address: 'সাভার বাজার', wish: 'বিকালে কল দিবেন' };
+  await says('k2', `সাভার বাজার, বিকালে কল দিবেন ${newPhone()}`);
+  assert.match(crm[0].note, /বিকালে কল দিবেন/);
+});
+
+test('when it cannot be read, the order still goes, with the words in the note', async () => {
+  newChat('k3');
+  down = true;
+  await says('k3', `সাভার বাজার ${newPhone()}`);
+  assert.equal(crm.length, 1);
+  assert.match(crm[0].note, /সাভার বাজার/);
+  assert.ok(lead('k3').details_due, 'and it is tried again');
+});
+
+test('a piece sent while the first message is being read is not missed', async () => {
+  newChat('k4');
+  slow = 80; found = { address: 'বগুড়া সদর' };
+  await says('k4', `বগুড়া সদর ${newPhone()}`, Date.now(), 20);
+  found = { address: 'সাতমাথা, বগুড়া সদর' };
+  await says('k4', 'সাতমাথা', Date.now() + 5, 500);
+  assert.equal(lead('k4').address, 'সাতমাথা, বগুড়া সদর');
+  assert.equal(crm.filter((o) => !o.orderId).length, 1);
+  assert.equal(crm.at(-1).address, 'সাতমাথা, বগুড়া সদর');
+});
+
+test('the same address in other commas or order is no news', async () => {
+  const id = await ordered('k5');
+  found = { address: 'sherpur, bogura, munshi para' };
+  await says('k5', 'sherpur bogura munshi para');
+  await handleSafeCommerceEvent({ event: 'order.status_changed', orderId: id, at: new Date().toISOString(), order: { id }, data: { to: 'confirmed' } });
+  found = { name: 'salma', address: 'munshi para sherpur bogura', qty: 2 };
+  await says('k5', 'salma, 2 ta niben');
+  assert.equal(notes('k5').length, 1);
+  assert.match(notes('k5')[0], /পিস: 2/);
+  assert.doesNotMatch(notes('k5')[0], /ঠিকানা:|নাম:/);
+});
+
+test('a correction still gets in after the same address was read with other commas', async () => {
+  await ordered('k7');
+  found = { address: 'মিরপুর ১০, ঢাকা' };
+  await says('k7', 'মিরপুর ১০ ঢাকা');
+  found = { address: 'মিরপুর ১০ ঢাকা' };
+  await says('k7', 'তাড়াতাড়ি দিয়েন');
+  found = { address: 'মিরপুর ১১, ঢাকা' };
+  await says('k7', 'না, মিরপুর ১১');
+  assert.equal(lead('k7').address, 'মিরপুর ১১, ঢাকা');
+  assert.equal(notes('k7').length, 0);
+});
+
+test('a name staff wrote stays, and a name nobody wrote is not believed', async () => {
+  await ordered('k6');
+  found = { name: 'Salma' };
+  await says('k6', 'দাম কত ভাই');
+  assert.equal(lead('k6').customer_name, 'Rina Akter');
+  db.updateLead(lead('k6').id, { customer_name: 'রিনা আক্তার (বড়)' });
+  found = { name: 'রিনা' };
+  await says('k6', 'আমার নাম রিনা');
+  assert.equal(lead('k6').customer_name, 'রিনা আক্তার (বড়)');
 });

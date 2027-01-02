@@ -91,15 +91,18 @@ function buildOrderBody(lead, conv, cfg, { includeOrderId = false } = {}) {
   return body;
 }
 
-// What the person calling should know about an entry that came from a number alone.
+// What the person calling should know about an entry that came from a number alone. It is written
+// once and never changed, so it says nothing that a later message can make untrue.
+// The customer's own words are only needed while nobody has read the address out of them.
 function earlyNote(lead, conv) {
   const page = getPageById(lead.page_id);
   const said = String(lead.phone_said || '').replace(/\s+/g, ' ').trim();
+  const { wish } = JSON.parse(lead.chat_details || '{}');
   return [
     `ইনবক্স থেকে নম্বর${page ? ` (${page.name})` : ''}`,
     conv && conv.ad_title ? `অ্যাড: ${conv.ad_title}` : '',
-    lead.address ? '' : 'ঠিকানা বাকি',
-    /[\p{L}\p{M}]{2}/u.test(said) ? `কাস্টমার লিখেছেন: ${said.slice(0, 300)}` : '',
+    wish ? `অনুরোধ: ${wish}` : '',
+    !lead.address && hasWords(said) ? `কাস্টমার লিখেছেন: ${said.slice(0, 300)}` : '',
   ].filter(Boolean).join('। ');
 }
 
@@ -236,9 +239,14 @@ async function pushLead(convId, { force = false, auto = false, final = false }) 
 
 const autoOn = () => { const c = getCrmSettingsRaw(); return !!(c.enabled && c.auto_create); };
 
-// The customer typed a number: keep it, and have it in the CRM right away.
+const hasWords = (text) => /[\p{L}\p{M}]{2}/u.test(text || '');
+let readFirst = async () => {};
+export const onNumberWithWords = (fn) => { readFirst = fn; }; // details.js, which needs this file itself
+
+// The customer typed a number: keep it, and have it in the CRM right away. When there is more in
+// that message, the name and address are read first (seconds), so the order is complete from the start.
 // Old messages that only now arrive (a page just connected) are not news.
-export function phoneGiven(convId, { phone, text, at }) {
+export async function phoneGiven(convId, { phone, text, at }) {
   setLeadPhoneIfEmpty(convId, phone);
   const conv = getConversation(convId);
   const lead = getLeadByConversation(convId);
@@ -249,6 +257,7 @@ export function phoneGiven(convId, { phone, text, at }) {
     closeLeadOrder(convId); // bought before, and is back
   }
   setLeadCrmState(convId, { crm_due: new Date().toISOString(), crm_tries: 0, phone_said: text || '' });
+  if (hasWords(text)) await readFirst(convId, at);
   return maybeAutoSyncLead(convId);
 }
 
